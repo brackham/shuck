@@ -7,11 +7,13 @@ from astropy.io import fits
 
 from shuck.cli import main
 from shuck.control import (
+    ControlFileError,
     FrameType,
     RawFrameKind,
     build_setup_control,
     classify_raw_frame,
     parse_control_file,
+    parse_setup_overrides,
     validate_control_file,
     write_control_file,
 )
@@ -859,3 +861,336 @@ def test_setup_cli_requires_overwrite_flag_to_replace_existing_file(tmp_path: Pa
     assert main(["setup", str(raw), "-o", str(output), "--overwrite"]) == 0
     assert parse_control_file(output).shuck.format_version == 1
     assert not capsys.readouterr().err
+
+
+@pytest.fixture
+def association_night(tmp_path: Path) -> Path:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+
+    def calibration(suffix: str, mode: str = "J3") -> None:
+        _write_frame(
+            raw, f"flat_{suffix}.fits", object_name="QTH", datatype="calibration", mode=mode
+        )
+        for lamp in ("on", "off"):
+            _write_frame(
+                raw,
+                f"arc_{lamp}_{suffix}.fits",
+                object_name=f"ThAr {lamp}",
+                datatype="calibration",
+                mode=mode,
+            )
+
+    calibration("early")
+    _write_frame(raw, "science_a.fits", object_name="Planet", datatype="target")
+    _write_frame(raw, "science_long_a.fits", object_name="Planet", datatype="target", itime=20.0)
+    _write_frame(raw, "science_b.fits", object_name="Planet", datatype="target", beam="B")
+    _write_frame(raw, "science_late_a.fits", object_name="Planet", datatype="target")
+    calibration("late")
+    _write_frame(raw, "standard_a.fits", object_name="HD_100", datatype="standard")
+    _write_frame(raw, "standard_late_a.fits", object_name="Old Pointing", datatype="standard")
+    calibration("kgas", "Kgas")
+    _write_frame(
+        raw, "standard_kgas_a.fits", object_name="HD_300", datatype="standard", mode="Kgas"
+    )
+    for itime in (10.0, 20.0):
+        _write_frame(
+            raw,
+            f"dark{int(itime)}.fits",
+            object_name="no_name",
+            datatype="calibration",
+            slit="Mirror",
+            mode="Darks",
+            itime=itime,
+        )
+    return tmp_path
+
+
+def _write_overrides(night: Path, rules: str) -> Path:
+    path = night / f"{night.name}.overrides.toml"
+    path.write_text(rules, encoding="utf-8")
+    return path
+
+
+def test_setup_association_example_validates_and_regenerates_deterministically(
+    association_night: Path, capsys
+) -> None:
+    night = association_night
+    raw = night / "raw"
+    before = {path.name: path.read_bytes() for path in raw.iterdir()}
+    output = night / f"{night.name}.shuck"
+
+    assert main(["setup", str(night), "--write-log"]) == 0
+    inferred = parse_control_file(output)
+    rows = {row.filename: row for row in inferred.data}
+    assert rows["science_a.fits"].comb_id == rows["science_late_a.fits"].comb_id == "Planet_J3"
+    assert {rows[name].calib for name in ("science_a.fits", "science_late_a.fits")} == {
+        "C01",
+        "C02",
+    }
+    assert rows["science_a.fits"].dark == "D01"
+    assert rows["science_long_a.fits"].dark == "D02"
+    assert rows["science_a.fits"].telluric_group is None
+    assert "found 2 standard groups for J3 (HD_100_J3, Old_Pointing_J3)" in output.read_text()
+
+    example = Path(__file__).parents[2] / "examples" / "association-overrides.toml"
+    overrides = _write_overrides(night, example.read_text(encoding="utf-8"))
+    reviewed_rules = overrides.read_bytes()
+    assert main(["setup", str(night)]) == 0
+    resolved = parse_control_file(output)
+    rows = {row.filename: row for row in resolved.data}
+    expected = {
+        "science_a.fits": ("Planet_J3", "C02", "D01", "HD_100_J3"),
+        "science_long_a.fits": ("Planet_J3", "C01", "D02", "HD_100_J3"),
+        "science_late_a.fits": ("Planet_late_J3", "C02", "D01", "HD_200_late_J3"),
+    }
+    for filename, associations in expected.items():
+        row = rows[filename]
+        assert (row.comb_id, row.calib, row.dark, row.telluric_group) == associations
+    assert rows["standard_late_a.fits"].target == "HD_200"
+    assert rows["standard_late_a.fits"].comb_id == "HD_200_late_J3"
+    assert rows["science_b.fits"].frametype is FrameType.IGNORE
+    assert rows["science_b.fits"].comb_id is None
+    assert validate_control_file(resolved).ok
+
+    rendered = output.read_text(encoding="utf-8")
+    assert (
+        'telluric_group=HD_100_J3 applied from group override [associations."Planet_J3"]'
+        in rendered
+    )
+    assert 'dark=D02 applied from file override [files."science_long_a.fits"]' in rendered
+    assert "telluric association is unresolved" not in rendered
+    assert main(["setup", str(raw)]) == 0
+    assert output.read_text(encoding="utf-8") == rendered
+    assert overrides.read_bytes() == reviewed_rules
+    assert {path.name: path.read_bytes() for path in raw.iterdir()} == before
+    assert not capsys.readouterr().err
+
+
+def test_standard_membership_is_used_by_automatic_telluric_inference(tmp_path: Path) -> None:
+    raw = _raw_directory(tmp_path)
+    _write_overrides(tmp_path, '[files."standard_a.fits"]\ncomb_id = "Visit_standard_J3"\n')
+
+    result = build_setup_control(raw)
+
+    science = next(row for row in result.control.data if row.filename == "science_a.fits")
+    assert science.telluric_group == "Visit_standard_J3"
+
+
+def test_calibration_override_resolves_a_tie(association_night: Path) -> None:
+    raw = association_night / "raw"
+    for suffix, mjd in (("early", 60000.0), ("late", 60002.0)):
+        for role, offset in (("flat", 0), ("arc_on", 0.25), ("arc_off", 0.5)):
+            fits.setval(raw / f"{role}_{suffix}.fits", "MJD_OBS", value=mjd + offset)
+    for position, filename in enumerate(
+        ("science_a", "science_long_a", "science_b", "science_late_a")
+    ):
+        fits.setval(raw / f"{filename}.fits", "MJD_OBS", value=60001.25 + position * 0.125)
+    for position, path in enumerate(sorted(raw.glob("standard*.fits"))):
+        fits.setval(path, "MJD_OBS", value=60003.0 + position * 0.125)
+    for role, offset in (("flat", 0), ("arc_on", 0.25), ("arc_off", 0.5)):
+        fits.setval(raw / f"{role}_kgas.fits", "MJD_OBS", value=60004.0 + offset)
+    for path in raw.glob("dark*.fits"):
+        fits.setval(path, "MJD_OBS", value=60005.0)
+
+    inferred = build_setup_control(association_night)
+    row = next(row for row in inferred.control.data if row.filename == "science_a.fits")
+    assert row.calib is None
+    assert any(
+        "equally near compatible calibrations C01, C02" in note for note in inferred.review_notes
+    )
+
+    _write_overrides(
+        association_night,
+        '[files."science_a.fits"]\ncalib="C02"\n[associations."HD_100_J3"]\ncalib="C01"\n',
+    )
+    resolved = build_setup_control(association_night)
+    rows = {row.filename: row for row in resolved.control.data}
+    assert rows["science_a.fits"].calib == "C02"
+    assert rows["standard_a.fits"].calib == "C01"
+    assert not any("equally near compatible calibrations" in note for note in resolved.review_notes)
+
+
+def test_file_telluric_exception_and_group_field_shadowing(association_night: Path) -> None:
+    _write_overrides(
+        association_night,
+        """
+[files."science_late_a.fits"]
+comb_id = "Planet_late_J3"
+telluric_group = "HD_100_J3"
+
+[associations."Planet_late_J3"]
+telluric_group = "Old_Pointing_J3"
+""",
+    )
+
+    result = build_setup_control(association_night)
+
+    rows = {row.filename: row for row in result.control.data}
+    assert rows["science_a.fits"].telluric_group is None
+    assert rows["science_late_a.fits"].telluric_group == "HD_100_J3"
+    assert any(
+        "telluric_group superseded by file overrides" in note for note in result.review_notes
+    )
+
+
+@pytest.mark.parametrize(
+    ("rules", "message"),
+    [
+        ('[associations."Planet_old_J3"]\ncalib="C01"', "matched no final combination group"),
+        ('[features."Planet_J3"]\ncalib="C01"', "Unknown top-level override section"),
+        ('[files."missing.fits"]\ndark="D01"', "matched no FITS file"),
+        ('[files."science_b.fits"]\ncomb_id="New"', "require an active science or standard A"),
+        ('[files."flat_early.fits"]\ncalib="C01"', "require an active science or standard A"),
+        ('[associations."Planet_J3"]\ncalib="C99"', "unknown calib ID 'C99'"),
+        ('[files."science_a.fits"]\ncalib="C03"', "uses mode Kgas, incompatible"),
+        ('[associations."Planet_J3"]\ndark="D99"', "unknown dark ID 'D99'"),
+        ('[associations."Planet_J3"]\ndark="D01"', "incompatible with science_long_a.fits"),
+        ('[files."science_a.fits"]\ndark="D02"', "incompatible with science_a.fits"),
+        ('[associations."Planet_J3"]\ntelluric_group="Planet_J3"', "unknown telluric_group ID"),
+        ('[files."science_a.fits"]\ntelluric_group="HD_300_Kgas"', "uses mode Kgas, incompatible"),
+        ('[files."standard_a.fits"]\ntelluric_group="HD_100_J3"', "requires a science exposure"),
+        ('[files."science_a.fits"]\ncomb_id="HD_100_J3"', "requires one role"),
+        ('[files."standard_a.fits"]\ncomb_id="HD_300_Kgas"', "requires one target"),
+        ('[files."science_a.fits"]\ncomb_id="planet_j3"', "differ only in case"),
+        (
+            '[files."science_a.fits"]\ncomb_id="Shared"\n'
+            '[files."standard_a.fits"]\ncomb_id="Shared"',
+            "requires one role",
+        ),
+        (
+            '[files."standard_a.fits"]\ncomb_id="Custom"\n'
+            '[files."standard_kgas_a.fits"]\nobject="HD_100"\ncomb_id="Custom"',
+            "requires one mode",
+        ),
+        (
+            '[files."standard_a.fits"]\nframetype="ignore"\n'
+            '[associations."Planet_J3"]\ntelluric_group="HD_100_J3"',
+            "unknown telluric_group ID 'HD_100_J3'",
+        ),
+        (
+            '[associations."Planet_J3"]\ntelluric_group="HD_100_J3"\n'
+            '[files."science_a.fits"]\ntelluric_group="Old_Pointing_J3"',
+            "multiple telluric groups",
+        ),
+        (
+            '[associations."Planet_J3"]\ncalib="C99"\n[files."science_a.fits"]\ncalib="C01"',
+            "unknown calib ID 'C99'",
+        ),
+    ],
+)
+def test_setup_rejects_invalid_association_overrides(
+    association_night: Path, rules: str, message: str
+) -> None:
+    _write_overrides(association_night, rules)
+
+    with pytest.raises(ControlFileError, match=message):
+        build_setup_control(association_night)
+
+
+@pytest.mark.parametrize(
+    ("rules", "message"),
+    [
+        ('[files."one.fits"]\ncomb_id="../outside"', "comb_id must be an ID"),
+        ('[files."one.fits"]\ncalib=1', "calib must be an ID"),
+        ('[files."one.fits"]\ndark=""', "dark must be an ID"),
+        ('[associations."Bad ID"]\ncalib="C01"', "group key must be an ID"),
+        ('[associations."Group"]', "must define at least one association"),
+        ('[associations."Group"]\ncomb_id="Other"', "Unknown field"),
+    ],
+)
+def test_setup_validates_association_toml_types(tmp_path: Path, rules: str, message: str) -> None:
+    with pytest.raises(ControlFileError, match=message):
+        parse_setup_overrides(_write_overrides(tmp_path, rules))
+
+
+def test_setup_keeps_automatic_ids_reserved_when_colliding_target_is_renamed(
+    association_night: Path,
+) -> None:
+    night = association_night
+    _write_frame(night / "raw", "dash.fits", object_name="Twin-A", datatype="target")
+    _write_frame(night / "raw", "underscore.fits", object_name="Twin_A", datatype="target")
+    original = {row.filename: row for row in build_setup_control(night).control.data}
+    assert original["dash.fits"].comb_id == "Twin_A_J3"
+    assert original["underscore.fits"].comb_id == "Twin_A_2_J3"
+    rules = """
+[files."dash.fits"]
+object = "Renamed"
+comb_id = "Renamed_visit_J3"
+
+[associations."Twin_A_2_J3"]
+telluric_group = "HD_100_J3"
+"""
+    _write_overrides(night, rules)
+    rows = {row.filename: row for row in build_setup_control(night).control.data}
+    assert rows["underscore.fits"].comb_id == original["underscore.fits"].comb_id
+    assert rows["underscore.fits"].telluric_group == "HD_100_J3"
+    assert rows["dash.fits"].telluric_group is None
+
+    _write_overrides(night, rules.replace("Twin_A_2_J3", "Twin_A_J3"))
+    with pytest.raises(ControlFileError, match="matched no final combination group"):
+        build_setup_control(night)
+
+
+def test_setup_keeps_legacy_unmatched_rules_as_review_notes(association_night: Path) -> None:
+    night = association_night
+    before = build_setup_control(night).control
+    _write_overrides(
+        night, '[objects."Absent"]\nframetype="ignore"\n[files."absent.fits"]\nframetype="ignore"\n'
+    )
+
+    result = build_setup_control(night)
+
+    assert result.control == before
+    assert "Absent: object override matched no target exposures" in result.review_notes
+    assert "absent.fits: file override matched no FITS file" in result.review_notes
+
+
+def test_setup_invalid_rules_leave_existing_plan_intact(association_night: Path, capsys) -> None:
+    night = association_night
+    output = night / f"{night.name}.shuck"
+    assert main(["setup", str(night)]) == 0
+    before = output.read_bytes()
+    _write_overrides(night, '[associations."Stale_J3"]\ncalib="C01"\n')
+
+    assert main(["setup", str(night)]) == 2
+
+    error = capsys.readouterr().err
+    assert '[associations."Stale_J3"] matched no final combination group' in error
+    assert "Planet_J3" in error
+    assert output.read_bytes() == before
+
+
+def test_preflight_rejects_mixed_telluric_assignments_in_a_hand_edited_plan(
+    association_night: Path,
+) -> None:
+    control = build_setup_control(association_night).control
+    rows = {
+        "science_a.fits": "HD_100_J3",
+        "science_long_a.fits": "Old_Pointing_J3",
+        "science_late_a.fits": "HD_100_J3",
+    }
+    updated = replace(
+        control,
+        data=tuple(
+            replace(row, telluric_group=rows[row.filename]) if row.filename in rows else row
+            for row in control.data
+        ),
+    )
+
+    report = validate_control_file(updated)
+
+    assert any(
+        item.code == "incompatible-telluric" and "multiple telluric groups" in item.message
+        for item in report.errors
+    )
+
+
+def test_setup_rejects_output_paths_that_overwrite_inputs(association_night: Path, capsys) -> None:
+    night = association_night
+    rules = _write_overrides(night, "# reviewed\n")
+    for path in (rules, night / "raw" / "science_a.fits"):
+        before = path.read_bytes()
+        assert main(["setup", str(night), "-o", str(path), "--overwrite"]) == 2
+        assert "Setup output must be outside raw/" in capsys.readouterr().err
+        assert path.read_bytes() == before

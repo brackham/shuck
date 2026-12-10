@@ -13,14 +13,16 @@
 ## Routine workflow
 
 The standard layout is `<NIGHT>/{raw,cal,proc,qa}` with a generated `<NIGHT>/<NIGHT>.shuck`
-reduction plan and persistent `<NIGHT>/<NIGHT>.overrides.toml` human decisions. The `raw/`
-directory must exist; setup creates the other three directories when needed and never modifies raw
-FITS files. `--write-log` additionally creates the derived complete FITS-header inventory
+reduction plan and persistent `<NIGHT>/<NIGHT>.overrides.toml` classification and association
+decisions. The `raw/` directory must exist. Setup creates the other three directories when needed
+and never modifies raw FITS files. `--write-log` additionally creates the complete FITS-header inventory
 `<NIGHT>/<NIGHT>.obslog.csv`; any observatory `obslog.txt` remains untouched.
 
 1. `shuck setup NIGHT_DIRECTORY --write-log` (or use `NIGHT_DIRECTORY/raw`) generates the initial
    `.shuck`, proposed override file, and optional observing log. Suggestions are not applied yet.
-2. The user reviews and edits `<NIGHT>.overrides.toml`.
+2. The user reviews and edits `<NIGHT>.overrides.toml`. Classification and file-level
+   combination membership establish the final groups. Group assignments and file exceptions
+   record the user's choice of calibrations, darks, and standards.
 3. `shuck setup NIGHT_DIRECTORY` automatically reads the reviewed overrides and regenerates the
    default `.shuck` plan without changing the override file.
 4. `shuckit FILE.shuck` performs automatic validation and all stages below.
@@ -74,6 +76,8 @@ accept the normal cross-correlation offset; emit QA and warn on suspicious offse
 Setup forms a calibration set only from a contiguous same-mode sequence containing flats, ThAr-on,
 and ThAr-off frames. It proposes the nearest complete same-mode sequence in observation time for
 each target exposure; target identity and pointing do not constrain this proposed association.
+An explicit same-mode calibration takes precedence over the proposal, with file-level assignments
+taking precedence over group defaults.
 
 ### Science/standard preprocessing
 
@@ -111,7 +115,12 @@ Do not add adaptive aperture optimization until the reference implementation pas
 - A0V standard + Vega model
 - iSHELL precomputed IP kernel path
 - B and V magnitudes and standard radial velocity are explicit control-file metadata
+- one standard combination group per science combination group
 - do not run the optional residual `Find Shifts` step
+
+Setup proposes a telluric assignment when there is exactly one compatible same-mode standard
+group. Use persistent association overrides to select a standard when multiple groups qualify.
+See the [setup override specification](CONTROL_FILE_SPEC.md#setup-overrides-and-observing-log).
 
 ### Merge orders
 

@@ -1,0 +1,34 @@
+# Worked example with fictional targets and measurements.
+# Use the IDs and filenames in the plan for your own night.
+
+[objects."HD_100"]
+frametype = "standard"
+bmag = 7.1
+vmag = 7.0
+rv_kms = 12.0
+
+[objects."HD_200"]
+frametype = "standard"
+bmag = 8.2
+vmag = 8.1
+rv_kms = -5.0
+
+[files."standard_late_a.fits"]
+object = "HD_200"
+comb_id = "HD_200_late_J3"
+
+[files."science_late_a.fits"]
+comb_id = "Planet_late_J3"
+
+[associations."Planet_J3"]
+telluric_group = "HD_100_J3"
+calib = "C02"
+dark = "D01"
+
+[associations."Planet_late_J3"]
+telluric_group = "HD_200_late_J3"
+calib = "C02"
+
+[files."science_long_a.fits"]
+calib = "C01"
+dark = "D02"

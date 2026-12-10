@@ -52,8 +52,28 @@ shuck telluric night.shuck
 shuck merge night.shuck
 ```
 
-See [the control-file specification](docs/CONTROL_FILE_SPEC.md) for the complete format and
-association rules.
+### Review ambiguous associations
+
+When setup finds several compatible standard groups, it leaves the affected telluric assignments
+blank and lists the candidates in the generated plan. Use the observing log and the exact IDs in
+the plan to record a reviewed choice in `night.overrides.toml`.
+
+```toml
+[associations."Planet_J3"]
+telluric_group = "HD_100_J3"
+calib = "C02"
+dark = "D01"
+
+[files."science_long_a.fits"]
+calib = "C01"
+dark = "D02"
+```
+
+File-level assignments take precedence over group defaults, then setup fills omitted fields using
+its usual proposals. Use file-level `comb_id` to split visits that need different standards. Rerun
+`shuck setup /path/to/night` and check the plan's review notes before reduction. An external
+assistant can draft the TOML from the CSV and plan for the observer to verify. See the
+[full schema and worked example](docs/CONTROL_FILE_SPEC.md#worked-example).
 
 ## Current scope
 
