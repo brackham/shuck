@@ -27,8 +27,8 @@ and `qa/` when needed, but never creates `raw/`. Setup accepts either `<NIGHT>` 
 its input and, unless `--output` is supplied, writes `<NIGHT>/<NIGHT>.shuck`. It does not search
 other subdirectories recursively.
 
-Raw FITS files are immutable inputs: setup never modifies them. The `.shuck` file is a generated
-reduction plan, `<NIGHT>.overrides.toml` stores persistent human classification decisions, and the
+Raw FITS files are immutable inputs. The `.shuck` file is a generated reduction plan,
+`<NIGHT>.overrides.toml` stores persistent classification and association decisions, and the
 optional `<NIGHT>.obslog.csv` is derived header metadata. An observatory-provided `obslog.txt` is
 left untouched and is not an authoritative setup input in format version 1.
 
@@ -41,34 +41,63 @@ rules and reruns setup; the existing override file is then read before the final
 built and is never modified by setup. A default-output rerun regenerates `<NIGHT>.shuck`; an
 existing explicitly selected `--output` still requires `--overwrite`.
 
-The v0.1 override schema uses exact object names and filenames:
-
-```toml
-[objects."HD_106965"]
-frametype = "standard"
-bmag = 7.63
-vmag = 7.54
-rv_kms = -8.36
-
-[files."icm.2026A021.260406.TOI3884.00030.a.fits"]
-object = "HD_106965"
-frametype = "standard"
-```
-
-Object rules support `frametype = "science"`, `"standard"`, or `"ignore"`, because they apply to
-target identities. Standard-star object rules may also record numeric `bmag`, `vmag`, and `rv_kms`
-values; setup carries these explicitly into the standards table instead of emitting placeholders.
-File rules support `object`, `frametype`, or both; a file rule may use any supported raw-exposure
-role. A file-level object correction establishes the resolved object name; the matching object rule
-is then considered, and a file-level `frametype` has final precedence:
-
-```text
-file frametype > resolved-object frametype > normal header/setup inference
-```
-
 The default file is discovered at `<NIGHT>/<NIGHT>.overrides.toml`; `--overrides PATH` selects an
-explicit file. Overrides never alter the FITS headers. Setup reports which object or file rule
-supplied a final value and reports unmatched rules for review.
+explicit file. Object names, FITS basenames, and IDs match exactly, including case. Existing
+object and file classification rules keep their syntax.
+
+| Table | Key | Fields |
+| --- | --- | --- |
+| `[objects."name"]` | Resolved object name | `frametype` is required and can be `science`, `standard`, or `ignore`. A standard rule also accepts numeric `bmag`, `vmag`, and `rv_kms`. |
+| `[files."name.fits"]` | FITS basename in `raw/` | `object`, `frametype`, `comb_id`, `calib`, `dark`, `telluric_group`. Specify at least one field. A file rule may use any supported raw-exposure role. |
+| `[associations."group"]` | Final `comb_id` of an active science or standard group | One or more of `calib`, `dark`, and `telluric_group`. |
+
+Setup applies rules in this order.
+
+1. A file-level `object` correction sets the name for matching an object rule. A file-level
+   `frametype` takes precedence over the matching object rule, which takes precedence over
+   header classification. Standard metadata are taken from the resolved object's rule.
+2. Setup excludes B-beam target exposures and forms the automatic combination groups. File-level
+   `comb_id` values then set membership for active A exposures. A new ID creates a group and
+   repeating the same ID joins compatible exposures to it.
+3. Setup resolves `[associations]` against the resulting groups, including standards named by
+   `telluric_group`. For each association field, the file rule has highest precedence, then the
+   group rule, then the automatic proposal. A field omitted from both rules follows the usual
+   automatic behavior.
+
+Automatic `comb_id` values take the form `OBJECT_MODE`. Non-alphanumeric runs in the object name
+become underscores, with leading and trailing underscores removed. Names with no ASCII letters or
+digits use `UNNAMED`. Setup allocates IDs to classified header targets first, then reserves other
+raw target names, then allocates IDs for corrected names. Within each set, collisions get numeric
+suffixes in sorted name order, ignoring case on the first comparison. Reserving raw names keeps
+their IDs stable when file rules reclassify, rename, or regroup exposures. Copy exact IDs from the
+generated table and use explicit
+`comb_id` values to name individual visits. Keep explicit IDs unique except when exposures are
+intended to combine. IDs in the override file use ASCII letters, digits, underscores, and hyphens
+and start with a letter or digit.
+
+`calib` and `dark` refer to the `calib_id` and `dark_id` in the generated tables. Setup numbers
+complete calibrations `C01`, `C02`, and so on in observation order, and dark groups `D01`, `D02`,
+and so on by sorted `(ITIME, NDR, CO_ADDS)`. Check these IDs against the generated groups after
+changing the raw inventory or calibration classifications. An explicit calibration must be
+complete and match the exposure's mode. A dark must match the exposure's configuration exactly.
+Use a file-level dark exception when a member requires a different configuration from its group's
+default. Because setup creates one dark group per configuration, specifying a dark records the
+intended match and checks it on reruns.
+
+Combination-group members must share a role, target, and supported mode. A `telluric_group` names a
+compatible, active standard combination group and applies only to science. All exposures in a
+science group must resolve to the same standard group, because telluric correction is performed
+after combination. A file-level telluric override is valid when the resulting group still has one
+standard. To assign different standards to different visits of a target, use distinct `comb_id`
+values and give each group its own association.
+
+Unknown or incompatible explicit references, unmatched `[associations]` keys, and unmatched
+or inactive file rules with combination or association fields stop setup with an error. Fixing a
+stale group key may require checking classification and membership before changing the key. Legacy
+unmatched classification rules stay advisory. Setup records applied values, group fields
+superseded for all members, and unresolved automatic assignments in the generated plan's review
+notes. When automatic inference leaves a blank association, setup can still write a draft.
+Reduction preflight rejects unresolved required associations.
 
 Object-name heuristics only propose first-run corrections. An object beginning with `HD` suggests
 `standard`; another ordinary target object suggests `science`. Names explicitly containing
@@ -91,6 +120,63 @@ Primary-header keywords retain their simple names, while extension keywords use 
 to avoid collisions. Repeated cards receive deterministic `#<N>` suffixes. Blank, `COMMENT`,
 `HISTORY`, and `CONTINUE` cards are omitted. Rows use the setup observation order: `MJD_OBS` when
 all files provide it, otherwise natural filename order. Standard CSV quoting is used.
+
+### Worked example
+
+Run `shuck setup night --write-log`. In the illustrative J3 night below, the initial plan lists
+two standard groups, `HD_100_J3` and `Old_Pointing_J3`. Use the CSV to inspect the observing
+sequence and the `.shuck` tables to get exact IDs and member filenames. An observer can give those
+two files to an external assistant to draft TOML, then verify the inferred identities, standard
+metadata, and intended pairings before saving the rules. These example values are fictional.
+
+```toml
+[objects."HD_100"]
+frametype = "standard"
+bmag = 7.1
+vmag = 7.0
+rv_kms = 12.0
+
+[objects."HD_200"]
+frametype = "standard"
+bmag = 8.2
+vmag = 8.1
+rv_kms = -5.0
+
+[files."standard_late_a.fits"]
+object = "HD_200"
+comb_id = "HD_200_late_J3"
+
+[files."science_late_a.fits"]
+comb_id = "Planet_late_J3"
+
+[associations."Planet_J3"]
+telluric_group = "HD_100_J3"
+calib = "C02"
+dark = "D01"
+
+[associations."Planet_late_J3"]
+telluric_group = "HD_200_late_J3"
+calib = "C02"
+
+[files."science_long_a.fits"]
+calib = "C01"
+dark = "D02"
+```
+
+Save this as `night/night.overrides.toml` and rerun `shuck setup night`. The resulting science rows
+have these assignments. [Download the worked TOML](../examples/association-overrides.toml).
+
+| Filename | `comb_id` | `telluric_group` | `calib` | `dark` |
+| --- | --- | --- | --- | --- |
+| `science_a.fits` | `Planet_J3` | `HD_100_J3` | `C02` | `D01` |
+| `science_long_a.fits` | `Planet_J3` | `HD_100_J3` | `C01` | `D02` |
+| `science_late_a.fits` | `Planet_late_J3` | `HD_200_late_J3` | `C02` | `D01` (inferred) |
+
+Review the applied values and any unresolved fields in the regenerated plan before running
+`shuckit night/night.shuck`. The schema keeps the issue's `[associations]` table and uses
+`[files]` for membership and per-exposure exceptions, so each exposure's corrections live
+under its exact filename. Group defaults can also apply to standards for calibration and dark
+assignments.
 
 ## Required top-level configuration
 

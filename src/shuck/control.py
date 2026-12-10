@@ -22,6 +22,7 @@ from shuck.io import (
 )
 
 SUPPORTED_MODES = frozenset({"J3", "Kgas"})
+ASSOCIATION_FIELDS = ("calib", "dark", "telluric_group")
 TABLE_COLUMNS = {
     "calibrations": (
         "calib_id",
@@ -50,7 +51,7 @@ SMALL_DARK_GROUP_SIZE = 5
 
 
 class ControlFileError(ValueError):
-    """A syntax or type error in a ``.shuck`` control file."""
+    """Invalid control-file content or setup overrides."""
 
 
 @dataclass(frozen=True)
@@ -241,12 +242,23 @@ class ObjectOverride:
 
 
 @dataclass(frozen=True)
+class AssociationOverride:
+    """Explicit defaults for a combination group or exceptions for an exposure."""
+
+    calib: str | None = None
+    dark: str | None = None
+    telluric_group: str | None = None
+
+
+@dataclass(frozen=True)
 class FileOverride:
     """One exact filename override from a setup override file."""
 
     filename: str
     object_name: str | None
     frametype: FrameType | None
+    comb_id: str | None = None
+    association: AssociationOverride = AssociationOverride()
 
 
 @dataclass(frozen=True)
@@ -255,6 +267,7 @@ class SetupOverrides:
 
     objects: tuple[ObjectOverride, ...] = ()
     files: tuple[FileOverride, ...] = ()
+    associations: tuple[tuple[str, AssociationOverride], ...] = ()
 
 
 def parse_control_file(path: str | Path) -> ControlFile:
@@ -342,7 +355,7 @@ def parse_setup_overrides(path: str | Path) -> SetupOverrides:
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise ControlFileError(f"Could not parse override file {override_path}: {error}") from error
 
-    unknown_sections = set(document).difference({"objects", "files"})
+    unknown_sections = set(document).difference({"objects", "files", "associations"})
     if unknown_sections:
         names = ", ".join(sorted(unknown_sections))
         raise ControlFileError(f"Unknown top-level override section(s): {names}")
@@ -384,7 +397,10 @@ def parse_setup_overrides(path: str | Path) -> SetupOverrides:
 
     files: list[FileOverride] = []
     for filename, values in file_entries.items():
-        _reject_override_fields(values, {"object", "frametype"}, f"file {filename!r}")
+        owner = f"[files.{json.dumps(filename, ensure_ascii=False)}]"
+        _reject_override_fields(
+            values, {"object", "frametype", "comb_id", *ASSOCIATION_FIELDS}, owner
+        )
         object_name = values.get("object")
         if object_name is not None and (
             not isinstance(object_name, str) or not object_name.strip()
@@ -393,17 +409,33 @@ def parse_setup_overrides(path: str | Path) -> SetupOverrides:
         frametype = (
             _override_frametype(values, f"file {filename!r}") if "frametype" in values else None
         )
-        if object_name is None and frametype is None:
-            raise ControlFileError(
-                f"Override file {filename!r} must define object and/or frametype"
-            )
+        comb_id = _optional_override_id(values, "comb_id", owner)
+        association = _parse_association_override(values, owner)
+        if not values:
+            raise ControlFileError(f"Override {owner} must define at least one field")
         files.append(
-            FileOverride(filename, object_name.strip() if object_name else None, frametype)
+            FileOverride(
+                filename,
+                object_name.strip() if object_name else None,
+                frametype,
+                comb_id,
+                association,
+            )
         )
+
+    associations: list[tuple[str, AssociationOverride]] = []
+    for group_id, values in _override_table(document, "associations").items():
+        owner = f"[associations.{json.dumps(group_id)}]"
+        _require_override_id(group_id, "group key", owner)
+        _reject_override_fields(values, set(ASSOCIATION_FIELDS), owner)
+        if not values:
+            raise ControlFileError(f"Override {owner} must define at least one association")
+        associations.append((group_id, _parse_association_override(values, owner)))
 
     return SetupOverrides(
         objects=tuple(sorted(objects, key=lambda item: item.object_name.casefold())),
         files=tuple(sorted(files, key=lambda item: item.filename.casefold())),
+        associations=tuple(sorted(associations)),
     )
 
 
@@ -499,6 +531,24 @@ def build_setup_control(
     layout = resolve_night_layout(raw_directory)
     night_directory = layout.night_directory
     raw_path = layout.raw_directory
+    source_path = (
+        night_directory / f"{night_directory.name}.shuck"
+        if output_path is None
+        else Path(output_path).resolve()
+    )
+    resolved_overrides_path = (
+        night_directory / f"{night_directory.name}.overrides.toml"
+        if overrides_path is None
+        else Path(overrides_path).resolve()
+    )
+    resolved_output = source_path.resolve()
+    if resolved_output == resolved_overrides_path.resolve() or resolved_output.is_relative_to(
+        raw_path.resolve()
+    ):
+        raise ControlFileError(
+            "Setup output must be outside raw/ and distinct from the override file"
+        )
+
     calibration_directory = night_directory / "cal"
     processing_directory = night_directory / "proc"
     qa_directory = night_directory / "qa"
@@ -509,11 +559,6 @@ def build_setup_control(
     review_notes: list[str] = []
     review_notes.extend(_filename_object_disagreement_notes(base_classified))
 
-    resolved_overrides_path = (
-        night_directory / f"{night_directory.name}.overrides.toml"
-        if overrides_path is None
-        else Path(overrides_path).resolve()
-    )
     proposed_overrides: str | None = None
     overrides = SetupOverrides()
     if resolved_overrides_path.exists():
@@ -537,20 +582,17 @@ def build_setup_control(
             detail = "; ".join(frame.reasons) or "insufficient header evidence"
             review_notes.append(f"{frame.header.path.name}: {detail}")
     calibrations, calibration_positions = _build_calibration_groups(classified, review_notes)
-    darks, dark_ids = _build_dark_groups(classified, review_notes)
+    darks = _build_dark_groups(classified, review_notes)
     standards = _build_standards(classified, overrides)
-    data = _build_data_rows(
-        classified,
+    target_ids = _build_target_ids(base_classified, classified)
+    data = _apply_associations(
+        _build_data_rows(classified, target_ids, review_notes),
+        base_classified,
         calibrations,
         calibration_positions,
-        dark_ids,
+        darks,
+        overrides,
         review_notes,
-    )
-
-    source_path = (
-        night_directory / f"{night_directory.name}.shuck"
-        if output_path is None
-        else Path(output_path).resolve()
     )
 
     def relative_to_control(directory: Path) -> Path:
@@ -617,7 +659,7 @@ def _apply_setup_overrides(
                     f"{filename}: frametype={frametype.value} applied from file override"
                 )
                 continue
-            if file_rule is not None:
+            if file_rule is not None and file_rule.object_name is not None:
                 review_notes.append(
                     f"{filename}: file override was not applied because this is not a target "
                     "or standard exposure"
@@ -679,7 +721,9 @@ def _apply_setup_overrides(
     for object_name in sorted(set(object_rules).difference(matched_objects), key=str.casefold):
         review_notes.append(f"{object_name}: object override matched no target exposures")
     for filename in sorted(set(file_rules).difference(matched_files), key=str.casefold):
-        review_notes.append(f"{filename}: file override matched no FITS file")
+        rule = file_rules[filename]
+        if rule.comb_id is None and rule.association == AssociationOverride():
+            review_notes.append(f"{filename}: file override matched no FITS file")
     return tuple(resolved)
 
 
@@ -878,6 +922,8 @@ def _render_override_suggestions(suggestions: tuple[ObjectOverride, ...]) -> str
         "# Review, edit, or delete these rules before rerunning shuck setup.",
         "# These suggestions were not applied to the .shuck file generated on this run.",
         "# Raw FITS headers are never modified.",
+        '# Use [associations."comb_id"] for group assignments and [files."name.fits"]',
+        "# for combination membership or per-exposure exceptions. Use IDs from the .shuck tables.",
     ]
     if not suggestions:
         lines.extend(("#", "# No classification corrections were suggested."))
@@ -1100,6 +1146,12 @@ def validate_control_file(control: ControlFile) -> ValidationReport:
     for frame in control.data:
         if frame.frametype is FrameType.STANDARD and frame.comb_id:
             standard_groups[frame.comb_id].append(frame)
+
+    for group_id, members in _combination_groups(control.data).items():
+        if problem := _combination_group_problem(members):
+            error("incompatible-combination", f"Combination group {group_id!r} {problem}")
+        if problem := _telluric_group_problem(members):
+            error("incompatible-telluric", f"Science combination group {group_id!r} {problem}")
 
     for index, frame in enumerate(control.data, start=1):
         owner = f"data row {index} ({frame.filename})"
@@ -1416,7 +1468,7 @@ def _build_calibration_groups(
 
 def _build_dark_groups(
     frames: tuple[ClassifiedFrame, ...], review_notes: list[str]
-) -> tuple[tuple[DarkGroup, ...], dict[tuple[float, int, int], str]]:
+) -> tuple[DarkGroup, ...]:
     grouped: dict[tuple[float, int, int], list[str]] = defaultdict(list)
     for frame in frames:
         if frame.kind is not RawFrameKind.DARK:
@@ -1437,13 +1489,11 @@ def _build_dark_groups(
         grouped[key].append(frame.header.path.name)
 
     darks: list[DarkGroup] = []
-    ids: dict[tuple[float, int, int], str] = {}
     for number, (configuration, files) in enumerate(sorted(grouped.items()), start=1):
         itime, ndr, coadds = configuration
         dark_id = f"D{number:02d}"
-        ids[configuration] = dark_id
         darks.append(DarkGroup(dark_id, itime, ndr, coadds, tuple(files)))
-    return tuple(darks), ids
+    return tuple(darks)
 
 
 def _build_standards(
@@ -1455,7 +1505,7 @@ def _build_standards(
             for frame in frames
             if _effective_frametype(frame) is FrameType.STANDARD and frame.header.object_name
         },
-        key=str.casefold,
+        key=lambda target: (target.casefold(), target),
     )
     used_ids: set[str] = set()
     override_by_target = {item.object_name: item for item in overrides.objects}
@@ -1488,138 +1538,387 @@ def _build_standards(
     return tuple(standards)
 
 
-def _build_data_config(
-    header: RawFrameHeader,
-    dark_ids: dict[tuple[float, int, int], str],
-) -> str | None:
-    configuration = _detector_configuration(header)
-    if None in configuration:
-        return None
-    return dark_ids.get((float(configuration[0]), int(configuration[1]), int(configuration[2])))
+def _build_target_ids(
+    base_frames: tuple[ClassifiedFrame, ...], resolved_frames: tuple[ClassifiedFrame, ...]
+) -> dict[str, str]:
+    # Allocate the usual IDs for classified header targets first, then reserve other raw
+    # target identities before adding corrected names. A file rule must not transfer an
+    # automatic ID from one raw target identity to another.
+    target_kinds = {RawFrameKind.SCIENCE, RawFrameKind.STANDARD}
+    target_sets = (
+        {frame.header.object_name for frame in base_frames if frame.kind in target_kinds},
+        {
+            frame.header.object_name
+            for frame in base_frames
+            if _header_target_frametype(frame.header) is not None
+        },
+        {frame.header.object_name for frame in resolved_frames if frame.kind in target_kinds},
+    )
+    target_ids: dict[str, str] = {}
+    used_ids: set[str] = set()
+    for targets in target_sets:
+        unassigned = (name for name in targets if name and name not in target_ids)
+        for target in sorted(unassigned, key=lambda name: (name.casefold(), name)):
+            identifier = _unique_identifier(_identifier(target), used_ids)
+            target_ids[target] = identifier
+            used_ids.add(identifier)
+    return target_ids
 
 
 def _build_data_rows(
     frames: tuple[ClassifiedFrame, ...],
-    calibration_groups: tuple[CalibrationGroup, ...],
-    calibration_positions: dict[str, float],
-    dark_ids: dict[tuple[float, int, int], str],
+    target_ids: Mapping[str, str],
     review_notes: list[str],
 ) -> tuple[DataFrame, ...]:
-    calibrations_by_mode: dict[str, list[CalibrationGroup]] = defaultdict(list)
-    for group in calibration_groups:
-        calibrations_by_mode[group.mode].append(group)
-    target_ids: dict[str, str] = {}
-    used_target_ids: set[str] = set()
-    targets = sorted(
-        {
-            frame.header.object_name
-            for frame in frames
-            if frame.kind in {RawFrameKind.SCIENCE, RawFrameKind.STANDARD}
-            and frame.header.object_name
-        },
-        key=str.casefold,
-    )
-    for target in targets:
-        identifier = _unique_identifier(_identifier(target), used_target_ids)
-        target_ids[target] = identifier
-        used_target_ids.add(identifier)
-    standard_comb_ids: dict[str, set[str]] = defaultdict(set)
-    for frame in frames:
-        mode = _canonical_mode(frame.header.mode)
-        if (
-            _effective_frametype(frame) is FrameType.STANDARD
-            and frame.header.object_name
-            and _casefold(frame.header.beam) == "a"
-            and mode
-        ):
-            standard_comb_ids[mode].add(
-                f"{target_ids[frame.header.object_name]}_{_identifier(mode)}"
-            )
-
     rows: list[DataFrame] = []
-    use_observation_time = all(frame.header.mjd_obs is not None for frame in frames)
-    for frame_position, frame in enumerate(frames):
+    for frame in frames:
         header = frame.header
         mode = _canonical_mode(header.mode) or header.mode
         beam = header.beam.upper() if header.beam else None
-        inferred_frametype = _effective_frametype(frame)
-        active = inferred_frametype in {FrameType.SCIENCE, FrameType.STANDARD}
-        frametype = inferred_frametype if inferred_frametype is not None else FrameType.IGNORE
-        if active and beam == "B":
+        frametype = _effective_frametype(frame) or FrameType.IGNORE
+        if frametype in {FrameType.SCIENCE, FrameType.STANDARD} and beam != "A":
+            if beam == "B":
+                review_notes.append(
+                    f"{header.path.name}: B-beam {frametype.value} defaults to ignore"
+                )
+            else:
+                review_notes.append(
+                    f"{header.path.name}: missing or invalid BEAM={header.beam!r}; "
+                    "defaults to ignore"
+                )
             frametype = FrameType.IGNORE
-            review_notes.append(
-                f"{header.path.name}: B-beam {inferred_frametype.value} defaults to ignore"
-            )
-        elif active and beam != "A":
-            frametype = FrameType.IGNORE
-            review_notes.append(
-                f"{header.path.name}: missing or invalid BEAM={header.beam!r}; defaults to ignore"
-            )
 
-        target = (
-            header.object_name
-            if frametype in {FrameType.SCIENCE, FrameType.STANDARD, FrameType.IGNORE}
-            else None
+        active = frametype in {FrameType.SCIENCE, FrameType.STANDARD}
+        target = header.object_name if active or frametype is FrameType.IGNORE else None
+        comb_id = (
+            f"{target_ids[target]}_{_identifier(mode)}" if active and target and mode else None
         )
-        comb_id = calib_id = dark_id = telluric_group = None
-        if frametype in {FrameType.SCIENCE, FrameType.STANDARD}:
-            if target and mode:
-                comb_id = f"{target_ids[target]}_{_identifier(mode)}"
-            canonical_mode = _canonical_mode(mode)
-            if canonical_mode:
-                compatible = calibrations_by_mode[canonical_mode]
-                frame_time = header.mjd_obs if use_observation_time else float(frame_position)
-                assert frame_time is not None
-                distances = {
-                    group.calib_id: abs(frame_time - calibration_positions[group.calib_id])
-                    for group in compatible
-                }
-                if distances:
-                    nearest_distance = min(distances.values())
-                    nearest = [
-                        identifier
-                        for identifier, distance in distances.items()
-                        if distance == nearest_distance
-                    ]
-                    if len(nearest) == 1:
-                        calib_id = nearest[0]
-                    else:
-                        review_notes.append(
-                            f"{header.path.name}: equally near compatible calibrations "
-                            f"{', '.join(nearest)}; association left unresolved"
-                        )
-            dark_id = _build_data_config(header, dark_ids)
-            if frametype is FrameType.SCIENCE and canonical_mode:
-                possible_groups = standard_comb_ids[canonical_mode]
-                if len(possible_groups) == 1:
-                    telluric_group = next(iter(possible_groups))
-                else:
-                    review_notes.append(
-                        f"{header.path.name}: telluric association is unresolved; "
-                        f"found {len(possible_groups)} standard groups for {canonical_mode}"
-                    )
-            if calib_id is None:
-                review_notes.append(
-                    f"{header.path.name}: no unique compatible calibration was proposed"
-                )
-            if dark_id is None:
-                review_notes.append(
-                    f"{header.path.name}: no exact ITIME/NDR/CO_ADDS dark match was proposed"
-                )
         rows.append(
-            DataFrame(
-                header.path.name,
-                frametype,
-                target,
-                mode,
-                beam,
-                calib_id,
-                dark_id,
-                comb_id,
-                telluric_group,
-            )
+            DataFrame(header.path.name, frametype, target, mode, beam, None, None, comb_id, None)
         )
     return tuple(rows)
+
+
+def _combination_groups(rows: Iterable[DataFrame]) -> dict[str, list[DataFrame]]:
+    groups: dict[str, list[DataFrame]] = defaultdict(list)
+    for row in rows:
+        if row.frametype in {FrameType.SCIENCE, FrameType.STANDARD} and row.comb_id:
+            groups[row.comb_id].append(row)
+    return groups
+
+
+def _combination_group_problem(members: list[DataFrame]) -> str | None:
+    for field, label in (("frametype", "role"), ("target", "target"), ("mode", "mode")):
+        values = {getattr(member, field) for member in members}
+        if len(values) != 1 or None in values:
+            return f"requires one {label}; found {', '.join(sorted(map(str, values)))}"
+    return None
+
+
+def _apply_combination_overrides(
+    rows: tuple[DataFrame, ...],
+    file_rules: Mapping[str, FileOverride],
+    review_notes: list[str],
+) -> tuple[DataFrame, ...]:
+    by_filename = {row.filename: row for row in rows}
+    automatic_groups = _combination_groups(rows)
+    replaced: dict[str, DataFrame] = {}
+    for filename, rule in file_rules.items():
+        if rule.comb_id is None and rule.association == AssociationOverride():
+            continue
+        row = by_filename.get(filename)
+        if row is None:
+            raise ControlFileError(f"[files.{json.dumps(filename)}] matched no FITS file")
+        if row.frametype not in {FrameType.SCIENCE, FrameType.STANDARD}:
+            raise ControlFileError(
+                f"[files.{json.dumps(filename)}] has combination or association fields, "
+                f"but {filename} is {row.frametype.value} after classification and beam filtering; "
+                "these fields require an active science or standard A exposure"
+            )
+        if row.target is None or _canonical_mode(row.mode) is None:
+            raise ControlFileError(
+                f"[files.{json.dumps(filename)}] requires a resolved target and a supported "
+                f"mode (got target={row.target!r}, mode={row.mode!r})"
+            )
+        if rule.comb_id is not None:
+            if reserved := automatic_groups.get(rule.comb_id):
+                if problem := _combination_group_problem([*reserved, row]):
+                    raise ControlFileError(
+                        f"[files.{json.dumps(filename)}] comb_id={rule.comb_id!r} conflicts "
+                        f"with its automatic group, which {problem}. Use a distinct comb_id."
+                    )
+            replaced[filename] = replace(row, comb_id=rule.comb_id)
+            review_notes.append(
+                f"{filename}: comb_id={rule.comb_id} applied from file override "
+                f"(automatic comb_id={row.comb_id})"
+            )
+
+    result = tuple(replaced.get(row.filename, row) for row in rows)
+    if replaced:
+        groups = _combination_groups(result)
+        ids_by_case: dict[str, set[str]] = defaultdict(set)
+        for group_id in groups:
+            ids_by_case[group_id.casefold()].add(group_id)
+        for group_id in sorted({row.comb_id for row in replaced.values() if row.comb_id}):
+            if problem := _combination_group_problem(groups[group_id]):
+                raise ControlFileError(
+                    f"Combination group {group_id!r} {problem}. "
+                    "Use distinct file-level comb_id values."
+                )
+            if len(ids_by_case[group_id.casefold()]) > 1:
+                conflicts = ", ".join(sorted(ids_by_case[group_id.casefold()]))
+                raise ControlFileError(
+                    f"Combination IDs {conflicts} differ only in case. Use distinct comb_id values."
+                )
+    return result
+
+
+def _apply_associations(
+    rows: tuple[DataFrame, ...],
+    base_frames: tuple[ClassifiedFrame, ...],
+    calibrations: tuple[CalibrationGroup, ...],
+    calibration_positions: Mapping[str, float],
+    darks: tuple[DarkGroup, ...],
+    overrides: SetupOverrides,
+    review_notes: list[str],
+) -> tuple[DataFrame, ...]:
+    file_rules = {rule.filename: rule for rule in overrides.files}
+    rows = _apply_combination_overrides(rows, file_rules, review_notes)
+    groups = _combination_groups(rows)
+    standard_ids: dict[str, list[str]] = defaultdict(list)
+    for group_id, members in groups.items():
+        modes = {
+            row.mode
+            for row in members
+            if row.frametype is FrameType.STANDARD and row.target and row.mode in SUPPORTED_MODES
+        }
+        for mode in modes:
+            standard_ids[mode].append(group_id)
+
+    headers = {frame.header.path.name: frame.header for frame in base_frames}
+    assigned = _explicit_associations(
+        groups, overrides, file_rules, calibrations, darks, base_frames, review_notes
+    )
+    dark_by_config = {(group.itime, group.ndr, group.coadds): group.dark_id for group in darks}
+    use_observation_time = all(header.mjd_obs is not None for header in headers.values())
+    resolved: list[DataFrame] = []
+    for position, row in enumerate(rows):
+        if row.frametype not in {FrameType.SCIENCE, FrameType.STANDARD}:
+            resolved.append(row)
+            continue
+        header = headers[row.filename]
+        mode = _canonical_mode(row.mode)
+        explicit = assigned.get(row.filename, AssociationOverride())
+
+        calib = explicit.calib
+        if calib is None:
+            frame_time = header.mjd_obs if use_observation_time else float(position)
+            assert frame_time is not None
+            nearest = _nearest_calibrations(mode, frame_time, calibrations, calibration_positions)
+            if len(nearest) == 1:
+                calib = nearest[0]
+            elif nearest:
+                review_notes.append(
+                    f"{row.filename}: equally near compatible calibrations "
+                    f"{', '.join(nearest)}; association left unresolved"
+                )
+            else:
+                review_notes.append(
+                    f"{row.filename}: no unique compatible calibration was proposed"
+                )
+
+        dark = explicit.dark or dark_by_config.get(_detector_configuration(header))
+        if dark is None:
+            review_notes.append(
+                f"{row.filename}: no exact ITIME/NDR/CO_ADDS dark match was proposed"
+            )
+
+        telluric_group = explicit.telluric_group
+        if telluric_group is None and row.frametype is FrameType.SCIENCE:
+            candidates = standard_ids.get(row.mode, [])
+            if len(candidates) == 1:
+                telluric_group = candidates[0]
+            else:
+                choices = ", ".join(sorted(candidates))
+                review_notes.append(
+                    f"{row.filename} ({row.comb_id}): telluric association is unresolved; "
+                    f"found {len(candidates)} standard groups for {row.mode}"
+                    + (f" ({choices})" if choices else "")
+                )
+        if row.comb_id is None:
+            review_notes.append(f"{row.filename}: no combination ID could be proposed")
+        resolved.append(replace(row, calib=calib, dark=dark, telluric_group=telluric_group))
+
+    for group_id, members in _combination_groups(resolved).items():
+        if problem := _telluric_group_problem(members):
+            raise ControlFileError(f"Science combination group {group_id!r} {problem}")
+        if problem := _combination_group_problem(members):
+            review_notes.append(f"Combination group {group_id!r} {problem}")
+    return tuple(resolved)
+
+
+def _nearest_calibrations(
+    mode: str | None,
+    frame_time: float,
+    groups: tuple[CalibrationGroup, ...],
+    positions: Mapping[str, float],
+) -> list[str]:
+    distances = {
+        group.calib_id: abs(frame_time - positions[group.calib_id])
+        for group in groups
+        if group.mode == mode
+    }
+    minimum = min(distances.values(), default=None)
+    return [group_id for group_id, distance in distances.items() if distance == minimum]
+
+
+def _explicit_associations(
+    groups: Mapping[str, list[DataFrame]],
+    overrides: SetupOverrides,
+    file_rules: Mapping[str, FileOverride],
+    calibrations: tuple[CalibrationGroup, ...],
+    darks: tuple[DarkGroup, ...],
+    base_frames: tuple[ClassifiedFrame, ...],
+    review_notes: list[str],
+) -> dict[str, AssociationOverride]:
+    group_rules = dict(overrides.associations)
+    if not group_rules and all(
+        rule.association == AssociationOverride() for rule in file_rules.values()
+    ):
+        return {}
+
+    calibrations_by_id = {group.calib_id: group for group in calibrations}
+    darks_by_id = {group.dark_id: group for group in darks}
+    frames = {frame.header.path.name: frame for frame in base_frames}
+    standard_groups = {
+        group_id: members
+        for group_id, members in groups.items()
+        if any(row.frametype is FrameType.STANDARD for row in members)
+    }
+    catalog = {"calib": calibrations_by_id, "dark": darks_by_id, "telluric_group": standard_groups}
+
+    for group_id, rule in group_rules.items():
+        owner = f"[associations.{json.dumps(group_id)}]"
+        if group_id not in groups:
+            choices = ", ".join(sorted(groups)) or "(none)"
+            raise ControlFileError(
+                f"{owner} matched no final combination group. Available comb_id values: {choices}. "
+                "Check classification and file-level comb_id rules."
+            )
+        members = groups[group_id]
+        if problem := _combination_group_problem(members):
+            raise ControlFileError(f"{owner} matches a group that {problem}")
+        if _canonical_mode(members[0].mode) is None:
+            raise ControlFileError(
+                f"{owner} matches a group with unsupported mode {members[0].mode!r}"
+            )
+        for field in ASSOCIATION_FIELDS:
+            if value := getattr(rule, field):
+                _check_association_reference(field, value, owner, members[0], catalog, frames)
+
+    result: dict[str, AssociationOverride] = {}
+    for group_id, members in groups.items():
+        group_rule = group_rules.get(group_id, AssociationOverride())
+        group_owner = f"[associations.{json.dumps(group_id)}]"
+        applied_group_fields: set[str] = set()
+        for row in members:
+            rule = file_rules.get(row.filename)
+            file_fields = rule.association if rule else AssociationOverride()
+            file_owner = f"[files.{json.dumps(row.filename)}]"
+            values: dict[str, str] = {}
+            for field in ASSOCIATION_FIELDS:
+                if value := getattr(file_fields, field):
+                    _check_association_reference(field, value, file_owner, row, catalog, frames)
+                    source = f"file override {file_owner}"
+                elif value := getattr(group_rule, field):
+                    applied_group_fields.add(field)
+                    source = f"group override {group_owner}"
+                else:
+                    continue
+                if field == "dark":
+                    group = darks_by_id[value]
+                    expected = (group.itime, group.ndr, group.coadds)
+                    actual = _detector_configuration(frames[row.filename].header)
+                    if actual != expected:
+                        raise ControlFileError(
+                            f"{source} dark={value!r} has ITIME/NDR/CO_ADDS {expected}, "
+                            f"incompatible with {row.filename} {actual}"
+                        )
+                values[field] = value
+                review_notes.append(f"{row.filename}: {field}={value} applied from {source}")
+            if values:
+                result[row.filename] = AssociationOverride(**values)
+        for field in ASSOCIATION_FIELDS:
+            if getattr(group_rule, field) and field not in applied_group_fields:
+                review_notes.append(
+                    f"{group_owner}: {field} superseded by file overrides for all members"
+                )
+    return result
+
+
+def _check_association_reference(
+    field: str,
+    value: str,
+    owner: str,
+    row: DataFrame,
+    catalog: Mapping[str, Mapping[str, CalibrationGroup | DarkGroup | list[DataFrame]]],
+    frames: Mapping[str, ClassifiedFrame],
+) -> None:
+    choices = catalog[field]
+    if value not in choices:
+        available = ", ".join(sorted(choices)) or "(none)"
+        raise ControlFileError(
+            f"{owner}: unknown {field} ID {value!r}. Available {field} IDs: {available}"
+        )
+
+    reference = choices[value]
+    label = f"{owner} {field}={value!r}"
+    mode = _canonical_mode(row.mode)
+    if isinstance(reference, CalibrationGroup):
+        if mode != reference.mode:
+            raise ControlFileError(
+                f"{label} uses mode {reference.mode}, incompatible with {row.filename} ({row.mode})"
+            )
+        inputs = (
+            (RawFrameKind.FLAT, reference.flat_files),
+            (RawFrameKind.ARC_ON, reference.arc_on_files),
+            (RawFrameKind.ARC_OFF, reference.arc_off_files),
+        )
+    elif isinstance(reference, DarkGroup):
+        inputs = ((RawFrameKind.DARK, reference.files),)
+    else:
+        if row.frametype is not FrameType.SCIENCE:
+            raise ControlFileError(f"{label} requires a science exposure (got {row.filename})")
+        if problem := _combination_group_problem(reference):
+            raise ControlFileError(f"{label} references a standard group that {problem}")
+        if mode != _canonical_mode(reference[0].mode):
+            raise ControlFileError(
+                f"{label} uses mode {reference[0].mode}, incompatible with "
+                f"{row.filename} ({row.mode})"
+            )
+        return
+
+    for role, filenames in inputs:
+        for filename in filenames:
+            if (actual := frames[filename].kind) is not role:
+                raise ControlFileError(
+                    f"{label} includes {filename} as {role.value}, but its headers classify it "
+                    f"as {actual.value}; select a compatible {field} ID"
+                )
+
+
+def _telluric_group_problem(members: list[DataFrame]) -> str | None:
+    tellurics = {
+        member.telluric_group
+        for member in members
+        if member.frametype is FrameType.SCIENCE and member.telluric_group
+    }
+    if len(tellurics) > 1:
+        return (
+            f"has multiple telluric groups ({', '.join(sorted(tellurics))}). "
+            "Assign one standard group to all science members or use file-level comb_id to split."
+        )
+    return None
 
 
 def _validate_v01_settings(control: ControlFile, error: Callable[[str, str], None]) -> None:
@@ -1748,6 +2047,25 @@ def _reject_override_fields(values: Mapping[str, object], allowed: set[str], own
     if unknown:
         names = ", ".join(sorted(unknown))
         raise ControlFileError(f"Unknown field(s) for override {owner}: {names}")
+
+
+def _require_override_id(value: object, field: str, owner: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", value):
+        raise ControlFileError(
+            f"Override {owner} {field} must be an ID using ASCII letters, digits, "
+            "underscores or hyphens, starting with a letter or digit"
+        )
+    return value
+
+
+def _optional_override_id(values: Mapping[str, object], field: str, owner: str) -> str | None:
+    return _require_override_id(values[field], field, owner) if field in values else None
+
+
+def _parse_association_override(values: Mapping[str, object], owner: str) -> AssociationOverride:
+    return AssociationOverride(
+        **{field: _optional_override_id(values, field, owner) for field in ASSOCIATION_FIELDS}
+    )
 
 
 def _override_frametype(values: Mapping[str, object], owner: str) -> FrameType:
