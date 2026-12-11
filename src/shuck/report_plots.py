@@ -1,0 +1,138 @@
+"""Optional display-only rendering of spectra stored in Shuck FITS tables."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+from astropy.io import fits
+from PIL import Image
+
+from shuck.merge import MergedSpectrum
+from shuck.qa import draw_combination, draw_merge, draw_telluric
+
+
+@dataclass
+class _Order:
+    order: int
+    wavelength_micron: np.ndarray
+    flux: np.ndarray
+    uncertainty: np.ndarray
+    mask: np.ndarray
+
+
+def _vectors(hdu):
+    return tuple(hdu.data[key] for key in ("WAVELENGTH", "FLUX", "UNCERTAINTY", "MASK"))
+
+
+def _orders(hdus, prefix="ORDER"):
+    return [
+        _Order(int(h.name[len(prefix) :]), *_vectors(h))
+        for h in hdus[1:]
+        if h.name.startswith(prefix)
+    ]
+
+
+def _redraw(sources, stage, group, diagnostic, output, signature, standard):
+    metadata = {"Shuck-QA": signature}
+    with fits.open(sources[0], memmap=False) as hdus:
+        if stage == "telluric":
+            with (
+                fits.open(sources[1], memmap=False) as corr,
+                fits.open(sources[2], memmap=False) as std,
+            ):
+                if hdus[0].header.get("STDGRP", standard.id) != standard.id:
+                    raise ValueError("corrected FITS records a different standard group")
+                histories = [
+                    {
+                        line.removeprefix("STANDARD ")
+                        for line in h[0].header.get("HISTORY", [])
+                        if line.startswith("STANDARD ")
+                    }
+                    for h in (hdus, corr)
+                ]
+                standard_inputs = {exp.name for exp in standard.exposures}
+                if any(names and names != standard_inputs for names in histories):
+                    raise ValueError("standard input lists differ across saved products")
+                draw_telluric(
+                    _orders(hdus),
+                    _orders(corr),
+                    _orders(std),
+                    _orders(corr, "VEGA"),
+                    output,
+                    target=group.obs.target,
+                    mode=group.obs.mode,
+                    standard=standard.obs.target,
+                    difference=hdus[0].header.get("AMDIFF"),
+                    velocity=corr[0].header.get("VEGASHFT"),
+                    png_metadata=metadata,
+                )
+        elif stage == "combination":
+            orders = _orders(hdus)
+            if not orders:
+                raise ValueError("no combined order tables")
+            draw_combination(
+                orders,
+                hdus[0].header.get("SCALEORD", "—"),
+                output,
+                group.combined_obs,
+                png_metadata=metadata,
+            )
+        else:
+            overlaps = diagnostic.metrics.get("overlap_ranges_micron") or ()
+            orders = tuple(int(v) for v in hdus[0].header.get("ORDERS", "").split(",") if v)
+            product = MergedSpectrum(*_vectors(hdus["SPECTRUM"]), orders, tuple(overlaps))
+            draw_merge(product, output, group.obs, png_metadata=metadata)
+
+
+def select_spectral_plots(night, *, refresh):
+    """Select companion figures only while their inputs and heading metadata match."""
+    for group in night.groups.values():
+        for stage, suffix in (
+            ("combination", "combined"),
+            ("merge", "merged"),
+            ("telluric", "corrected"),
+        ):
+            if stage not in group.diagnostics:
+                continue
+            diag = group.diagnostics[stage]
+            source = night.proc / f"{group.id}.{suffix}.fits"
+            output = night.paths.refreshed(stage, group.id)
+            if not refresh and not output.exists():
+                output = night.paths.legacy_plots / output.name
+            directory = output.parent
+            if not source.is_file() or (not refresh and not output.is_file()):
+                continue
+            sources = [source]
+            standard = night.groups.get(group.standard)
+            if stage == "telluric":
+                if standard is None:
+                    continue
+                sources.extend(
+                    night.proc / f"{standard.id}.{ext}.fits" for ext in ("telluric", "combined")
+                )
+                if not all(p.is_file() for p in sources):
+                    continue
+            inputs = [
+                asdict(group.combined_obs if stage == "combination" else group.obs),
+                [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in sources],
+                standard.obs.target if standard else None,
+                diag.metrics.get("overlap_ranges_micron"),
+            ]
+            signature = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+            try:
+                if refresh:
+                    directory.mkdir(parents=True, exist_ok=True)
+                    with TemporaryDirectory(dir=directory) as tmp:
+                        image = Path(tmp) / output.name
+                        _redraw(sources, stage, group, diag, image, signature, standard)
+                        image.replace(output)
+                with Image.open(output) as image:
+                    if image.info.get("Shuck-QA") == signature:
+                        diag.refreshed_png = output
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                group.issues.append(f"Could not load {stage} companion plot: {exc}")

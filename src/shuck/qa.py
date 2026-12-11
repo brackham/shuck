@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,8 @@ from shuck.calibration.wavecal import WavelengthSolution
 from shuck.combine import CombinedSpectrum
 from shuck.extraction.optimal import ExtractedExposure
 from shuck.merge import MergedSpectrum
+from shuck.qa_metadata import GroupObservation, Observation, order_median
+from shuck.qa_paths import writer_paths
 from shuck.telluric import TelluricCorrectedSpectrum, TelluricCorrection
 
 _matplotlib_cache = Path(tempfile.gettempdir()) / "shuck-matplotlib"
@@ -25,6 +28,43 @@ import matplotlib  # noqa: E402
 
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt  # noqa: E402
+
+
+def _heading(figure, identifier, mode, stage, subtitle):
+    """Use separate, layout-managed title and metadata lines."""
+    title = " · ".join(str(v) for v in (identifier, mode) if v)
+    title = f"{title} — {stage}" if title else stage
+    # A dedicated first row lets constrained layout reserve space at either DPI.
+    grid = figure.axes[0].get_gridspec()
+    outer = figure.add_gridspec(2, 1, height_ratios=[0.68, figure.get_figheight() - 0.68])
+    panels = outer[1].subgridspec(grid.nrows, grid.ncols)
+    for axis in figure.axes:
+        spec = axis.get_subplotspec()
+        axis.set_subplotspec(
+            panels[spec.rowspan.start : spec.rowspan.stop, spec.colspan.start : spec.colspan.stop]
+        )
+    banner = figure.add_subplot(outer[0])
+    banner.set_axis_off()
+    banner.text(
+        0,
+        0.73,
+        title,
+        fontsize=17,
+        weight="bold",
+        va="center",
+        transform=banner.transAxes,
+        parse_math=False,
+    )
+    banner.text(
+        0,
+        0.14,
+        subtitle,
+        fontsize=11,
+        color="#345164",
+        va="center",
+        transform=banner.transAxes,
+        parse_math=False,
+    )
 
 
 def _robust_y_limits(
@@ -90,9 +130,7 @@ def write_flat_qa(product: NormalizedFlat, output_prefix: str | Path) -> tuple[P
     """
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = prefix.with_suffix(".png")
-    metrics_path = prefix.with_suffix(".json")
+    plot_path, metrics_path = writer_paths(prefix)
 
     finite_combined = product.combined_image[np.isfinite(product.combined_image)]
     lower, upper = np.percentile(finite_combined, [5, 99.5])
@@ -138,9 +176,12 @@ def write_flat_qa(product: NormalizedFlat, output_prefix: str | Path) -> tuple[P
         ylabel="Standard deviation",
     )
     axes[2].grid(alpha=0.25)
-    figure.suptitle(
-        f"{product.mode} flat: offset={product.vertical_offset:+d} px, "
-        f"{len(product.input_files)} inputs"
+    _heading(
+        figure,
+        prefix.name.removeprefix("flat_"),
+        product.mode,
+        "Normalized flat",
+        f"{len(product.input_files)} inputs · Vertical offset {product.vertical_offset:+d} px",
     )
     figure.savefig(plot_path, dpi=180)
     plt.close(figure)
@@ -181,9 +222,7 @@ def write_wavecal_qa(product: WavelengthSolution, output_prefix: str | Path) -> 
     """Write SpeXTool-purpose-equivalent 1DXD residual QA and metrics."""
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = prefix.with_suffix(".png")
-    metrics_path = prefix.with_suffix(".json")
+    plot_path, metrics_path = writer_paths(prefix)
     lines = product.line_measurements
     orders = np.array([line.order for line in lines])
     pixels = np.array([line.fitted_position for line in lines])
@@ -196,16 +235,27 @@ def write_wavecal_qa(product: WavelengthSolution, output_prefix: str | Path) -> 
         (axes[0], orders, "Order"),
         (axes[1], pixels, "Detector column"),
     ):
-        axis.scatter(x[found & ~used], residuals[found & ~used], marker="x", color="tab:red")
-        axis.scatter(x[used], residuals[used], s=16, color="tab:blue")
+        axis.scatter(
+            x[found & ~used],
+            residuals[found & ~used],
+            marker="x",
+            color="tab:red",
+            label="Rejected",
+        )
+        axis.scatter(x[used], residuals[used], s=16, color="tab:blue", label="Fitted")
         axis.axhline(0, color="black", linewidth=0.8)
         axis.axhline(product.rms_angstrom, color="gray", linestyle="--", linewidth=0.8)
         axis.axhline(-product.rms_angstrom, color="gray", linestyle="--", linewidth=0.8)
         axis.set(xlabel=label, ylabel="Data − model (Å)")
         axis.grid(alpha=0.2)
-    axes[0].set_title(
-        f"{product.mode} 1DXD: RMS={product.rms_angstrom:.4f} Å, "
-        f"offset={product.cross_correlation_offset:+.3f} px"
+    axes[0].legend(loc="best", ncols=2)
+    _heading(
+        figure,
+        prefix.name.removeprefix("wavecal_"),
+        product.mode,
+        "Wavelength calibration",
+        f"{used.sum()} fitted lines · RMS {product.rms_angstrom:.4f} Å · "
+        f"Offset {product.cross_correlation_offset:+.3f} px",
     )
     figure.savefig(plot_path, dpi=180)
     plt.close(figure)
@@ -247,9 +297,7 @@ def write_rectification_qa(
     """Write line-trace, distortion-fit, and rectified-arc QA."""
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = prefix.with_suffix(".png")
-    metrics_path = prefix.with_suffix(".json")
+    plot_path, metrics_path = writer_paths(prefix)
     x_mid = np.array([trace.x_mid for trace in product.traces])
     y_mid = np.array([trace.y_mid for trace in product.traces])
     slope = np.array([trace.slope for trace in product.traces])
@@ -308,6 +356,14 @@ def write_rectification_qa(
         title=f"Rectified arc, order {rectified.order}",
         xlabel="Wavelength (µm)",
         ylabel="Slit position (arcsec)",
+    )
+    _heading(
+        figure,
+        prefix.name.removeprefix("rectification_"),
+        wavecal.mode,
+        "Rectification",
+        f"{len(product.traces)} line traces · "
+        f"{np.count_nonzero(product.slope_fit_used)} used in fit",
     )
     figure.savefig(plot_path, dpi=180)
     plt.close(figure)
@@ -402,13 +458,13 @@ def _plot_background(product, axes):
 def write_extraction_qa(
     product: ExtractedExposure,
     output_prefix: str | Path,
+    *,
+    target: str | None = None,
 ) -> tuple[Path, Path]:
     """Write aperture, trace, and extracted-spectrum QA for one exposure."""
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = prefix.with_suffix(".png")
-    metrics_path = prefix.with_suffix(".json")
+    plot_path, metrics_path = writer_paths(prefix)
     orders = np.array([aperture.order for aperture in product.apertures])
     positions = np.array([aperture.position_arcsec for aperture in product.apertures])
     fwhm = np.array([aperture.fwhm_arcsec for aperture in product.apertures])
@@ -472,19 +528,39 @@ def write_extraction_qa(
     )
     for axis in axes.ravel():
         axis.grid(alpha=0.2)
-    figure.suptitle(product.source_path.name)
+    raw = product.metadata
+    observed = Observation.from_raw(raw)
+    meta = GroupObservation.from_members(
+        target or (raw.object_name if raw else ""), raw.mode if raw else "", [observed]
+    )
+    median_snr = {
+        str(order.order): float(np.nanmedian(order.flux / order.uncertainty))
+        for order in product.orders
+    }
+    _heading(
+        figure,
+        meta.target,
+        meta.mode,
+        "Individual extraction",
+        " · ".join(
+            filter(
+                None,
+                (
+                    product.source_path.name,
+                    meta.subtitle(order_median(median_snr), utc=observed.utc),
+                ),
+            )
+        ),
+    )
     figure.savefig(plot_path, dpi=180)
     plt.close(figure)
 
     finite_fraction = {
         str(order.order): float(np.mean(np.isfinite(order.flux))) for order in product.orders
     }
-    median_snr = {
-        str(order.order): float(np.nanmedian(order.flux / order.uncertainty))
-        for order in product.orders
-    }
     metrics = {
         "input_file": product.source_path.name,
+        "observation": asdict(observed),
         "background_method": product.background_method,
         "background_start_arcsec": product.background_start,
         "background_width_arcsec": product.background_width,
@@ -538,18 +614,39 @@ def write_extraction_qa(
 def write_combination_qa(
     product: CombinedSpectrum,
     output_prefix: str | Path,
+    *,
+    observation: GroupObservation | None = None,
 ) -> tuple[Path, Path]:
     """Write combined-order spectra, signal-to-noise, and scaling QA."""
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = prefix.with_suffix(".png")
-    metrics_path = prefix.with_suffix(".json")
+    plot_path, metrics_path = writer_paths(prefix)
+    observation = observation or GroupObservation(
+        plot_path.stem.removeprefix("combination_"),
+        product.metadata.mode if product.metadata else "",
+        "",
+        len(product.input_files),
+        None,
+        product.metadata.mean_airmass if product.metadata else None,
+    )
+    metrics = draw_combination(product.orders, product.scale_order, plot_path, observation)
+    metrics.update(
+        input_files=[p.name for p in product.input_files],
+        scale_order=product.scale_order,
+        scale_factors=product.scale_factors.tolist(),
+        sigma_clip=product.sigma_clip,
+    )
+    metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+    return plot_path, metrics_path
+
+
+def draw_combination(orders, scale_order, plot_path, observation, *, png_metadata=None):
+    """Draw the saved order spectra using the xcombspec QA convention."""
     figure, axes = plt.subplots(2, 1, figsize=(12, 8), constrained_layout=True)
     median_snr: dict[str, float] = {}
     finite_fraction: dict[str, float] = {}
     normalized_fluxes: list[np.ndarray] = []
-    for order in product.orders:
+    for order in orders:
         good = (order.mask == 0) & np.isfinite(order.flux) & np.isfinite(order.uncertainty)
         finite_fraction[str(order.order)] = float(np.mean(good))
         if not np.any(good):
@@ -573,43 +670,93 @@ def write_combination_qa(
     axes[1].set(xlabel="Wavelength (µm)", ylabel="Signal-to-noise")
     for axis in axes:
         axis.grid(alpha=0.2)
-    figure.suptitle(f"{len(product.input_files)} spectra; scale order {product.scale_order}")
-    figure.savefig(plot_path, dpi=180)
+    _heading(
+        figure,
+        observation.target,
+        observation.mode,
+        "Combined spectrum",
+        f"{observation.subtitle(order_median(median_snr))} · Scale order {scale_order}",
+    )
+    figure.savefig(plot_path, dpi=180, metadata=png_metadata)
     plt.close(figure)
-    metrics = {
-        "input_files": [path.name for path in product.input_files],
-        "scale_order": product.scale_order,
-        "scale_factors": product.scale_factors.tolist(),
-        "sigma_clip": product.sigma_clip,
+    return {
         "finite_fraction": finite_fraction,
         "median_signal_to_noise": median_snr,
     }
-    metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
-    return plot_path, metrics_path
 
 
 def write_telluric_qa(
     correction: TelluricCorrection,
     corrected: TelluricCorrectedSpectrum,
     output_prefix: str | Path,
+    *,
+    target: str | None = None,
+    standard: str | None = None,
 ) -> tuple[Path, Path]:
     """Write correction-shape and corrected-order QA for ``xtellcor`` output."""
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = prefix.with_suffix(".png")
-    metrics_path = prefix.with_suffix(".json")
+    plot_path, metrics_path = writer_paths(prefix)
+    difference = (
+        None
+        if corrected.science_airmass is None or corrected.standard_airmass is None
+        else corrected.standard_airmass - corrected.science_airmass
+    )
+    display = draw_telluric(
+        corrected.orders,
+        correction.orders,
+        correction.standard_orders,
+        correction.vega_orders,
+        plot_path,
+        target=target or corrected.science_group,
+        mode=corrected.science_metadata.mode if corrected.science_metadata else "",
+        standard=standard or corrected.standard_group,
+        difference=difference,
+        velocity=correction.applied_velocity_shift_kms,
+    )
+    metrics = {
+        "science_group": corrected.science_group,
+        "standard_group": corrected.standard_group,
+        "standard_b_magnitude": correction.b_magnitude,
+        "standard_v_magnitude": correction.v_magnitude,
+        "standard_catalog_rv_kms": correction.catalog_rv_kms,
+        "earth_lsr_velocity_kms": correction.earth_lsr_velocity_kms,
+        "applied_velocity_shift_kms": correction.applied_velocity_shift_kms,
+        "science_airmass": corrected.science_airmass,
+        "standard_airmass": corrected.standard_airmass,
+        "airmass_difference": difference,
+        **display,
+    }
+    metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+    return plot_path, metrics_path
+
+
+def draw_telluric(
+    science_orders,
+    multipliers,
+    standards,
+    models,
+    plot_path,
+    *,
+    target,
+    mode,
+    standard,
+    difference,
+    velocity,
+    png_metadata=None,
+):
+    """Display saved xtellcor order spectra, response and modified Vega model."""
     figure, axes = plt.subplots(2, 2, figsize=(15, 9), constrained_layout=True)
     finite_fraction: dict[str, float] = {}
     standard_finite_fraction: dict[str, float] = {}
     median_snr: dict[str, float] = {}
-    correction_by_order = {order.order: order for order in correction.orders}
-    standard_by_order = {order.order: order for order in correction.standard_orders}
-    vega_by_order = {order.order: order for order in correction.vega_orders}
+    correction_by_order = {order.order: order for order in multipliers}
+    standard_by_order = {order.order: order for order in standards}
+    vega_by_order = {order.order: order for order in models}
     standard_fluxes: list[np.ndarray] = []
     correction_fluxes: list[np.ndarray] = []
     corrected_fluxes: list[np.ndarray] = []
-    for order in corrected.orders:
+    for order in science_orders:
         telluric_order = correction_by_order[order.order]
         standard_order = standard_by_order[order.order]
         vega_order = vega_by_order[order.order]
@@ -671,14 +818,14 @@ def write_telluric_qa(
             limits = _robust_y_limits(np.concatenate(values))
             if limits is not None:
                 axis.set_ylim(*limits)
-    axes[0, 0].plot([], [], color="tab:blue", label="Observed A0V")
+    axes[0, 0].plot([], [], color="tab:blue", label="Observed standard")
     axes[0, 0].plot([], [], color="tab:orange", label="Modified Vega")
     axes[0, 0].legend(loc="best")
     axes[0, 0].set(
         ylabel="Per-order normalized flux",
-        title="Observed A0V and modified Vega",
+        title="Observed standard and modified Vega",
     )
-    axes[0, 1].set(ylabel="Correction multiplier", title="Derived telluric correction")
+    axes[0, 1].set(ylabel="Multiplier (erg cm⁻² Å⁻¹ DN⁻¹)", title="Derived telluric correction")
     axes[1, 0].set(
         xlabel="Wavelength (µm)",
         ylabel="Median-normalized flux",
@@ -691,42 +838,44 @@ def write_telluric_qa(
     )
     for axis in axes.flat:
         axis.grid(alpha=0.2)
-    figure.suptitle(
-        f"{corrected.science_group} via {corrected.standard_group}; "
-        f"Vega shift={correction.applied_velocity_shift_kms:+.3f} km/s"
-    )
-    figure.savefig(plot_path, dpi=180)
+    fields = [f"Standard {standard}"]
+    if difference is not None:
+        fields.append(f"Δairmass (std − sci) {difference:+.3f}")
+    if velocity is not None:
+        fields.append(f"Vega shift {velocity:+.3f} km/s")
+    _heading(figure, target, mode, "Telluric correction", " · ".join(fields))
+    figure.savefig(plot_path, dpi=180, metadata=png_metadata)
     plt.close(figure)
-    metrics = {
-        "science_group": corrected.science_group,
-        "standard_group": corrected.standard_group,
-        "standard_b_magnitude": correction.b_magnitude,
-        "standard_v_magnitude": correction.v_magnitude,
-        "standard_catalog_rv_kms": correction.catalog_rv_kms,
-        "earth_lsr_velocity_kms": correction.earth_lsr_velocity_kms,
-        "applied_velocity_shift_kms": correction.applied_velocity_shift_kms,
-        "science_airmass": corrected.science_airmass,
-        "standard_airmass": corrected.standard_airmass,
-        "airmass_difference": (
-            None
-            if corrected.science_airmass is None or corrected.standard_airmass is None
-            else corrected.standard_airmass - corrected.science_airmass
-        ),
+    return {
         "standard_finite_fraction": standard_finite_fraction,
         "finite_fraction": finite_fraction,
         "median_signal_to_noise": median_snr,
     }
+
+
+def write_merge_qa(
+    product: MergedSpectrum,
+    output_prefix: str | Path,
+    *,
+    observation: GroupObservation | None = None,
+) -> tuple[Path, Path]:
+    """Write continuous-spectrum and overlap QA for ``mc_mergespec`` output."""
+
+    prefix = Path(output_prefix)
+    plot_path, metrics_path = writer_paths(prefix)
+    metrics = draw_merge(product, plot_path, observation)
     metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
     return plot_path, metrics_path
 
 
-def write_merge_qa(product: MergedSpectrum, output_prefix: str | Path) -> tuple[Path, Path]:
-    """Write continuous-spectrum and overlap QA for ``mc_mergespec`` output."""
-
-    prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = prefix.with_suffix(".png")
-    metrics_path = prefix.with_suffix(".json")
+def draw_merge(
+    product: MergedSpectrum,
+    plot_path: Path,
+    observation: GroupObservation | None,
+    *,
+    png_metadata=None,
+):
+    """Draw the saved merged flux and overlap regions for mc_mergespec QA."""
     good = (
         (product.mask == 0)
         & np.isfinite(product.flux)
@@ -747,13 +896,33 @@ def write_merge_qa(product: MergedSpectrum, output_prefix: str | Path) -> tuple[
         if overlap is not None:
             for axis in axes:
                 axis.axvspan(*overlap, color="tab:blue", alpha=0.04)
-    axes[0].set(ylabel="Flux", title="Merged spectrum")
+    axes[0].set_ylabel("Flux density (erg s⁻¹ cm⁻² Å⁻¹)")
     axes[1].set(xlabel="Wavelength (µm)", ylabel="Signal-to-noise")
     for axis in axes:
         axis.grid(alpha=0.2)
-    figure.savefig(plot_path, dpi=180)
+    median_snr = (
+        float(np.nanmedian(product.flux[good] / product.uncertainty[good]))
+        if np.any(good)
+        else None
+    )
+    observation = observation or GroupObservation(
+        product.science_group or plot_path.stem.removeprefix("merge_"),
+        product.observation_metadata.mode if product.observation_metadata else "",
+        "",
+        len(product.science_files) or None,
+        None,
+        product.science_airmass,
+    )
+    _heading(
+        figure,
+        observation.target,
+        observation.mode,
+        "Merged spectrum",
+        observation.subtitle(median_snr),
+    )
+    figure.savefig(plot_path, dpi=180, metadata=png_metadata)
     plt.close(figure)
-    metrics = {
+    return {
         "orders": list(product.orders),
         "pixel_count": int(product.wavelength_micron.size),
         "finite_unflagged_fraction": float(np.mean(good)),
@@ -764,11 +933,5 @@ def write_merge_qa(product: MergedSpectrum, output_prefix: str | Path) -> tuple[
         "overlap_ranges_micron": [
             None if item is None else list(item) for item in product.overlap_ranges
         ],
-        "median_signal_to_noise": (
-            float(np.nanmedian(product.flux[good] / product.uncertainty[good]))
-            if np.any(good)
-            else None
-        ),
+        "median_signal_to_noise": median_snr,
     }
-    metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
-    return plot_path, metrics_path
