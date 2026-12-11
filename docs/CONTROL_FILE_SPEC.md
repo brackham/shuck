@@ -32,6 +32,10 @@ Raw FITS files are immutable inputs. The `.shuck` file is a generated reduction 
 optional `<NIGHT>.obslog.csv` is derived header metadata. An observatory-provided `obslog.txt` is
 left untouched and is not an authoritative setup input in format version 1.
 
+The HTML report uses the configured `qa_dir/index.html` and the explicit `comb_id`,
+`telluric_group` and per-frame `calib` associations in this file. Generating a report adds
+no required control keys. [Night QA report](PIPELINE_SPEC.md#night-qa-report)
+
 ## Setup overrides and observing log
 
 On the first setup run, when `<NIGHT>.overrides.toml` is absent, setup writes the normally inferred

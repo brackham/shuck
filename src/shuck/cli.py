@@ -17,6 +17,7 @@ from shuck.control import (
 )
 from shuck.io import write_fits_observation_log
 from shuck.pipeline import run_pipeline
+from shuck.report import generate_report
 
 STAGES = ("calibrate", "extract", "combine", "telluric", "merge")
 
@@ -51,6 +52,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write <night-directory>/<night-directory>.obslog.csv from all FITS headers.",
     )
 
+    qa = subparsers.add_parser("qa", help="Build a static HTML report from saved products.")
+    qa.add_argument("control_file")
+    qa.add_argument(
+        "--refresh-plots",
+        action="store_true",
+        help="Also redraw combined, telluric and merged figures from saved FITS spectra.",
+    )
+
     for stage in STAGES:
         command = subparsers.add_parser(stage, help=f"Run the {stage} stage.")
         command.add_argument("control_file")
@@ -67,6 +76,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "qa":
+        try:
+            control = parse_control_file(args.control_file)
+        except (OSError, ValueError) as exc:
+            print(f"shuck: cannot read QA control file: {exc}", file=sys.stderr)
+            return 2
+        return _report(control, refresh_plots=args.refresh_plots)
     if args.command == "setup":
         try:
             result = build_setup_control(
@@ -146,6 +162,20 @@ def shuckit_main(argv: Sequence[str] | None = None) -> int:
         print(f"shuck: error: {exception}", file=sys.stderr)
         return 2
     print(f"Wrote pipeline summary {result.summary_file}")
+    return _report(control)
+
+
+def _report(control, *, refresh_plots=False):
+    try:
+        path = generate_report(control, refresh_plots=refresh_plots)
+    except Exception as exc:
+        print(
+            f"shuck: HTML report failed: {exc}. Check the QA directory and retry "
+            f'with shuck qa "{control.source_path}".',
+            file=sys.stderr,
+        )
+        return 2
+    print(f"Wrote QA report {path}")
     return 0
 
 

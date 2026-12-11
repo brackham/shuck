@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
 from astropy.io import fits
 
+from shuck import __version__
 from shuck.calibration.dark import MasterDark, build_master_dark, write_master_dark
 from shuck.calibration.flat import (
     NormalizedFlat,
@@ -44,6 +46,7 @@ from shuck.extraction.preprocess import (
 )
 from shuck.io import read_ishell_raw_metadata
 from shuck.merge import merge_orders, write_merged_spectrum
+from shuck.provenance import plan_digest
 from shuck.qa import (
     write_combination_qa,
     write_extraction_qa,
@@ -53,6 +56,7 @@ from shuck.qa import (
     write_telluric_qa,
     write_wavecal_qa,
 )
+from shuck.qa_metadata import GroupObservation, Observation
 from shuck.resources import spextool_root
 from shuck.telluric import (
     TelluricCorrectedSpectrum,
@@ -112,6 +116,7 @@ def run_pipeline(
     ``mc_ishellcals2dxd.pro``.
     """
 
+    started = time.monotonic()
     if through not in {"calibrate", "extract", "combine", "telluric", "merge"}:
         raise ValueError(f"unsupported implemented pipeline endpoint {through!r}")
     if control.source_path is None:
@@ -258,7 +263,9 @@ def run_pipeline(
                     extracted_files.append(cached)
                     qa_prefix = qa_directory / f"extraction_{Path(frame.filename).stem}"
                     for suffix in (".png", ".json"):
-                        qa_path = qa_prefix.with_suffix(suffix)
+                        qa_path = Path(f"{qa_prefix}{suffix}")
+                        if not qa_path.is_file():
+                            qa_path = qa_prefix.with_suffix(suffix)
                         if qa_path.is_file():
                             qa_files.append(qa_path)
                 completed += len(frames)
@@ -305,11 +312,16 @@ def run_pipeline(
                 )
                 extracted_files.append(output)
                 extracted_groups[combination_id].append(extracted)
-                qa_files.extend(write_extraction_qa(extracted, qa_directory / f"extraction_{stem}"))
+                qa_files.extend(
+                    write_extraction_qa(
+                        extracted, qa_directory / f"extraction_{stem}", target=frame.target
+                    )
+                )
             completed += len(frames)
 
     combined_files: list[Path] = []
     combined_products = {}
+    observations = {}
     if through in {"combine", "telluric", "merge"}:
         for combination_id, exposures in extracted_groups.items():
             modes = {frame.mode for frame in object_frames if frame.comb_id == combination_id}
@@ -330,10 +342,19 @@ def run_pipeline(
                 processing_directory / f"{combination_id}.combined.fits",
                 combination_id=combination_id,
             )
+            observations[combination_id] = GroupObservation.from_members(
+                frames_by_group[combination_id][0].target or combination_id,
+                mode,
+                (Observation.from_raw(exp.metadata) for exp in exposures),
+            )
             combined_files.append(combined_path)
             combined_products[combination_id] = combined
             qa_files.extend(
-                write_combination_qa(combined, qa_directory / f"combination_{combination_id}")
+                write_combination_qa(
+                    combined,
+                    qa_directory / f"combination_{combination_id}",
+                    observation=observations[combination_id],
+                )
             )
 
     telluric_files: list[Path] = []
@@ -420,6 +441,8 @@ def run_pipeline(
                     correction,
                     corrected,
                     qa_directory / f"telluric_{combination_id}",
+                    target=observations[combination_id].target,
+                    standard=standard_target,
                 )
             )
 
@@ -444,12 +467,22 @@ def run_pipeline(
                 processing_directory / f"{combination_id}.merged.fits",
             )
             merged_files.append(merged_path)
-            qa_files.extend(write_merge_qa(merged, qa_directory / f"merge_{combination_id}"))
+            qa_files.extend(
+                write_merge_qa(
+                    merged,
+                    qa_directory / f"merge_{combination_id}",
+                    observation=observations[combination_id],
+                )
+            )
 
     summary_path = processing_directory / "shuck_pipeline_summary.json"
     summary = {
         "control_file": str(control.source_path.resolve()),
         "through": through,
+        "shuck_version": __version__,
+        "control_sha256": plan_digest(control),
+        "runtime_seconds": time.monotonic() - started,
+        "reused_extraction_groups": sorted(cached_groups),
         "background_method": control.extraction.background_method,
         "calibration_files": [str(path) for path in calibration_files],
         "dark_files": [str(path) for path in dark_files],

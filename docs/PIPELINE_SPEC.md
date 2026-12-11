@@ -166,6 +166,70 @@ See the [setup override specification](CONTROL_FILE_SPEC.md#setup-overrides-and-
 Reproduce the normal xmergeorders behavior used in the reference reduction, with no manually selected
 order override.
 
+## Night QA report
+
+After a successful `shuckit` run, open the printed `qa/index.html` path in a browser.
+For an existing night, `shuck qa FILE.shuck` reads the saved plan, run summary, QA
+measurements and FITS headers. It runs independently of numerical preflight so that
+incomplete nights and archives without a raw directory remain inspectable. Move the
+night as a unit to preserve the relative links.
+
+| Page under the configured QA directory | Contents |
+| --- | --- |
+| `index.html` | Science and standard groups, shared calibration sets, exclusions, background geometry and stage inventory |
+| `science/<comb_id>.html` | Observation, review notes, merged spectrum, correction, combined orders, extraction summary and dependencies |
+| `standard/<comb_id>.html` | Combined spectrum, stellar parameters and their sources, observer notes, gallery and associated science |
+| `extractions/<comb_id>.html` | Chronological exposure table, sortable measurements, linked full-resolution figures and per-exposure navigation |
+| `calibrations/<calib_id>.html` | Input files, flat, wavelength residuals, rectification and the groups using the set |
+| `assets/` | Local stylesheet and optional table sorting script |
+| `spectral-plots/` | Companion figures produced by an explicit plot refresh |
+
+### Reading the measurements
+
+- Group identity and per-file calibration assignments come from the control plan. Separate
+  combination IDs retain separate visits. Setup owns classification and observing sequences.
+- Exposure totals use the raw filenames in merged or combined FITS history, with combination QA
+  input lists available for older products. The report sums `ITIME × CO_ADDS` over these files.
+  A missing integration for any member makes the total unavailable. Planned-only and ignored
+  exposures are listed separately. When membership is unavailable the gallery shows the plan.
+- Times are UTC. Airmass is the recorded group mean or the arithmetic mean of all included
+  exposures with complete metadata. The observation-log CSV can supply raw-header quantities
+  when the raw frames are archived elsewhere.
+- Merged S/N is the median of flux divided by positive uncertainty in finite, unmasked pixels.
+  Extraction and combination S/N summarize the existing per-order QA medians with equal order
+  weights. The extraction gallery gives median spatial FWHM, trace RMS and aperture position
+  in arcseconds. Slit shift is the median displacement of the measured order centers from their
+  nominal positions. Failed-column percentage is the median of the recorded per-order fractions
+  of nonfinite extracted flux. Unavailable measurements appear as a dash.
+- Background statistics distinguish measured on-slit geometry, reference-window fallback and
+  fixed Spextool geometry. A legacy extracted FITS file lacking `BGMETHOD` uses the existing
+  Spextool compatibility convention. Airmass warnings retain the pipeline criterion
+  `abs(standard − science) > 0.1`. A low standard S/N is visible as a measurement. Phase 1
+  introduces no new rejection thresholds.
+- Adopted stellar values are labeled by source. Comments from the night override file can carry
+  catalog identifications, spectral types and provisional values, including an assumed velocity.
+  The Vega model describes the correction procedure. Confirm the star's classification with the
+  recorded observer notes or catalog source.
+
+### Reduction records and older products
+
+The recorded endpoint and runtime describe the last completed pipeline invocation. FITS counts
+describe products found for the plan. Neither constitutes a scientific quality grade.
+New summaries store the Shuck version, elapsed seconds, reused extraction groups and a SHA-256
+digest of the parsed plan. Reports flag plan changes, input-list and background mismatches,
+products outside the last invocation and suspicious relative modification times. Older summaries
+lack the digest or timing information. Their product currency remains unverified. Timestamps can
+change when copying data. These checks do not authenticate every input or establish the history
+of an interrupted legacy run.
+
+Plain report regeneration updates HTML and local browser assets. With `--refresh-plots`, Shuck
+plots saved combined orders, correction and model tables, and the merged spectrum. It writes
+companion PNGs and retains the originals. Subsequent reports use companions whose source file
+sizes, modification times and relevant display metadata still match. Full calibration images,
+extraction profiles and native detector previews used by the other plot writers are not all
+stored in the final FITS spectra. Archives retain those original figures. A report-writing
+failure leaves the scientific outputs available for a later `shuck qa FILE.shuck` retry.
+
 ## Deliberately unsupported in v0.1
 
 Other iSHELL modes, A-B source extraction, extended sources, multiple apertures, thermal-mode sky

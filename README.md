@@ -52,6 +52,24 @@ shuck telluric night.shuck
 shuck merge night.shuck
 ```
 
+### Inspect a reduced night
+
+Open `qa/index.html` in a browser. The terminal prints its path when `shuckit` finishes.
+Start with the science table. Select a target for its merged spectrum, telluric correction
+and combination, or select its standard to inspect the adopted stellar parameters. Each
+group links to a sortable exposure gallery. Calibration sets have shared diagnostic pages.
+
+To build the report for an existing or partially reduced night, run
+
+```bash
+shuck qa /path/to/night/night.shuck
+```
+
+Add `--refresh-plots` to redraw combined, telluric and merged figures from saved FITS spectra
+with observational headings. Both commands preserve the raw data, scientific FITS files and
+original diagnostics. The report opens offline and travels with the night directory.
+[Report contents, metric definitions and legacy products](docs/PIPELINE_SPEC.md#night-qa-report)
+
 ### Review ambiguous associations
 
 When setup finds several compatible standard groups, it leaves the affected telluric assignments
