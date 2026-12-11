@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import warnings
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -11,8 +12,21 @@ from shuck.calibration.dark import MasterDark
 from shuck.calibration.flat import NormalizedFlat, _fill_invalid_nearest, rotate_to_processing
 from shuck.calibration.rectify import DistortionSolution, RectifiedOrder, rectify_order
 from shuck.detector import IShellDetectorCalibration, process_raw_frame
+from shuck.extraction.background import SlitBounds, edge_samples, fit_slit_bounds
 from shuck.io import IShellRawMetadata, read_ishell_raw
 from shuck.statistics import robust_weighted_mean
+
+
+@dataclass(frozen=True)
+class SlitPreview:
+    """Representative native detector crop and order mapping for extraction QA."""
+
+    order: int
+    image: np.ndarray
+    extent: tuple[float, float, float, float]
+    x: np.ndarray
+    y: np.ndarray
+    rectified: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -25,6 +39,8 @@ class PreprocessedExposure:
     dark_files: tuple[Path, ...]
     flat_files: tuple[Path, ...]
     plate_scale_arcsec_per_pixel: float | None = None
+    slit_bounds: dict[int, SlitBounds] | None = None
+    slit_preview: SlitPreview | None = None
 
 
 def preprocess_exposure(
@@ -33,6 +49,8 @@ def preprocess_exposure(
     master_dark: MasterDark,
     normalized_flat: NormalizedFlat,
     distortion: DistortionSolution,
+    *,
+    background_method: str = "spextool",
 ) -> PreprocessedExposure:
     """Dark-subtract, flat-field, and rectify one iSHELL A exposure.
 
@@ -41,6 +59,8 @@ def preprocess_exposure(
     the object variance.
     """
 
+    if background_method not in {"spextool", "on_slit"}:
+        raise ValueError(f"unsupported background method {background_method!r}")
     source = Path(path)
     processed = process_raw_frame(read_ishell_raw(source), detector_calibration)
     if processed.metadata.mode != normalized_flat.mode:
@@ -78,6 +98,41 @@ def preprocess_exposure(
         | dark_mask.astype(np.uint16)
         | normalized_flat.mask.astype(np.uint16)
     )
+    bounds = None
+    preview = None
+    if background_method == "on_slit":
+        native_mask = (detector_mask != 0) | (dark_mask != 0)
+        geometries = distortion.geometries
+        samples = np.array([edge_samples(image, native_mask, g) for g in geometries])
+        bounds = fit_slit_bounds(samples, geometries)
+        g = geometries[len(geometries) // 2]
+        if bounds[g.order].evidence == "unsafe_displacement":
+            raise ValueError(
+                f"{source.name}: illuminated slit displacement exceeds the supported range. "
+                "Inspect the detector image and associated flat."
+            )
+        if bounds[g.order].evidence == "reference_fallback":
+            warnings.warn(
+                f"{source.name}: slit edges unmeasured; using reference background "
+                "regions (BGEVID=reference_fallback)",
+                UserWarning,
+                stacklevel=2,
+            )
+        # Small native crop at the central wavelength shows the detector grid
+        # and curvature without retaining a complete second detector image.
+        mid = g.x_index.shape[1] // 2
+        sl = slice(max(0, mid - 96), mid + 96)
+        x, y = g.x_index[:, sl], g.y_index[:, sl]
+        x0, x1 = max(0, int(x.min()) - 4), min(image.shape[1], int(x.max()) + 5)
+        y0, y1 = max(0, int(y.min()) - 12), min(image.shape[0], int(y.max()) + 13)
+        preview = SlitPreview(
+            g.order,
+            image[y0:y1, x0:x1].copy(),
+            (x0 - 0.5, x1 - 0.5, y0 - 0.5, y1 - 0.5),
+            x.copy(),
+            y.copy(),
+            np.empty(0),
+        )
     with np.errstate(divide="ignore", invalid="ignore"):
         image = image / normalized_flat.image
         variance = variance / normalized_flat.image**2
@@ -92,8 +147,12 @@ def preprocess_exposure(
         rectify_order(interpolation_image, interpolation_variance, mask, geometry)
         for geometry in distortion.geometries
     )
+    if preview is not None:
+        preview = replace(preview, rectified=rectified[len(rectified) // 2].image[:, ::8].copy())
     return PreprocessedExposure(
         orders=rectified,
+        slit_bounds=bounds,
+        slit_preview=preview,
         metadata=processed.metadata,
         source_path=source,
         dark_files=master_dark.input_files,

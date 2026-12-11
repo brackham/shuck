@@ -8,6 +8,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from astropy.io import fits
+
 from shuck.calibration.dark import MasterDark, build_master_dark, write_master_dark
 from shuck.calibration.flat import (
     NormalizedFlat,
@@ -145,7 +147,12 @@ def run_pipeline(
                     break
                 source = raw_directory / frame.filename
                 cached = processing_directory / f"{Path(frame.filename).stem}.extracted.fits"
-                if not cached.is_file() or cached.stat().st_mtime < source.stat().st_mtime:
+                if (
+                    not cached.is_file()
+                    or cached.stat().st_mtime < source.stat().st_mtime
+                    or fits.getheader(cached).get("BGMETHOD", "spextool")
+                    != control.extraction.background_method
+                ):
                     cache_is_current = False
                     break
             if cache_is_current:
@@ -271,6 +278,7 @@ def run_pipeline(
                         master_darks[frame.dark],
                         calibration_products[frame.calib].flat,
                         calibration_products[frame.calib].distortion,
+                        background_method=control.extraction.background_method,
                     )
                 )
             group_stack = combine_preprocessed_exposures(tuple(preprocessed_group))
@@ -428,6 +436,8 @@ def run_pipeline(
                 science_airmass=corrected.science_airmass,
                 standard_airmass=corrected.standard_airmass,
                 observation_metadata=corrected.science_metadata,
+                standard_fallback_exposures=corrected.standard_fallback_exposures,
+                standard_background_method=corrected.standard_background_method,
             )
             merged_path = write_merged_spectrum(
                 merged,
@@ -440,6 +450,7 @@ def run_pipeline(
     summary = {
         "control_file": str(control.source_path.resolve()),
         "through": through,
+        "background_method": control.extraction.background_method,
         "calibration_files": [str(path) for path in calibration_files],
         "dark_files": [str(path) for path in dark_files],
         "extracted_files": [str(path) for path in extracted_files],

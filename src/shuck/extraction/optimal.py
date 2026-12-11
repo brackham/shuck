@@ -10,7 +10,13 @@ from astropy.io import fits
 
 from shuck.calibration.flat import _robust_polynomial_fit
 from shuck.calibration.rectify import RectifiedOrder
-from shuck.extraction.preprocess import PreprocessedExposure
+from shuck.extraction.background import (
+    EXTRACTION_FAILURE_BIT,
+    BackgroundEstimate,
+    SlitBounds,
+    extract_on_slit,
+)
+from shuck.extraction.preprocess import PreprocessedExposure, SlitPreview
 from shuck.extraction.profile import (
     ApertureLocation,
     SpatialProfile,
@@ -20,8 +26,6 @@ from shuck.extraction.profile import (
 from shuck.extraction.trace import SpectralTrace, trace_orders
 from shuck.io import IShellRawMetadata
 from shuck.statistics import robust_weighted_mean
-
-EXTRACTION_FAILURE_BIT = np.uint16(8)
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,7 @@ class ExtractedOrder:
     mask: np.ndarray
     trace_arcsec: np.ndarray
     background: np.ndarray
+    sky_diagnostic: BackgroundEstimate | None = None
 
 
 @dataclass(frozen=True)
@@ -48,6 +53,13 @@ class ExtractedExposure:
     source_path: Path
     metadata: IShellRawMetadata | None = None
     plate_scale_arcsec_per_pixel: float | None = None
+    background_method: str = "spextool"
+    slit_preview: SlitPreview | None = None
+    aperture_radius: float = 1.0
+    reference_fallback: bool = False
+    psf_radius: float = 1.0
+    background_start: float = 1.1
+    background_width: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -139,6 +151,7 @@ def extract_order_optimal(
     aperture_radius: float = 1.0,
     background_start: float = 1.1,
     background_width: float = 2.0,
+    slit_bounds: SlitBounds | None = None,
 ) -> ExtractedOrder:
     """Optimally extract one order following SpeXTool ``mc_extpsspec.pro``."""
 
@@ -155,6 +168,29 @@ def extract_order_optimal(
         )
     model = _profile_model(order, profile, trace, aperture_radius)
     positions = trace.position(order.wavelength_micron)
+    if slit_bounds is not None:
+        flux, uncertainty, mask, sky, diagnostic = extract_on_slit(
+            order,
+            model,
+            positions,
+            aperture.sign,
+            aperture.fwhm_arcsec,
+            slit_bounds,
+            aperture_radius,
+            psf_radius,
+            background_start,
+            background_width,
+        )
+        return ExtractedOrder(
+            order.order,
+            order.wavelength_micron.copy(),
+            flux,
+            uncertainty,
+            mask,
+            positions,
+            sky,
+            diagnostic,
+        )
     n_columns = order.image.shape[1]
     flux = np.full(n_columns, np.nan)
     uncertainty = np.full(n_columns, np.nan)
@@ -250,12 +286,23 @@ def extract_exposure(
             aperture_radius=aperture_radius,
             background_start=background_start,
             background_width=background_width,
+            slit_bounds=None if exposure.slit_bounds is None else exposure.slit_bounds[order.order],
         )
         for order in exposure.orders
     )
     return ExtractedExposure(
         orders=extracted,
         profiles=profiles,
+        background_method="on_slit" if exposure.slit_bounds is not None else "spextool",
+        slit_preview=exposure.slit_preview,
+        aperture_radius=aperture_radius,
+        psf_radius=psf_radius,
+        background_start=background_start,
+        background_width=background_width,
+        reference_fallback=bool(
+            exposure.slit_bounds
+            and any(b.evidence == "reference_fallback" for b in exposure.slit_bounds.values())
+        ),
         apertures=apertures,
         traces=traces,
         source_path=exposure.source_path,
@@ -285,6 +332,12 @@ def write_extracted_exposure(product: ExtractedExposure, path: str | Path) -> Pa
     primary = fits.Header()
     primary["SHUCKVER"] = "0.1.0.dev0"
     primary["STAGE"] = "EXTRACTED"
+    primary["BGMETHOD"] = product.background_method
+    primary["BGFALL"] = (product.reference_fallback, "Unmeasured slit: reference sky regions used")
+    primary["PSFRAD"] = (product.psf_radius, "Profile radius [arcsec]")
+    primary["BGSTART"] = (product.background_start, "Inner sky radius [arcsec]")
+    primary["BGWIDTH"] = (product.background_width, "Nominal sky window width [arcsec]")
+    primary["APRAD"] = (product.aperture_radius, "Source aperture radius [arcsec]")
     primary["NORDERS"] = len(product.orders)
     if product.metadata is not None:
         primary["OBSMODE"] = product.metadata.mode
@@ -311,7 +364,39 @@ def write_extracted_exposure(product: ExtractedExposure, path: str | Path) -> Pa
             fits.Column(name="TRACE", format="D", unit="arcsec", array=order.trace_arcsec),
             fits.Column(name="BACKGROUND", format="D", unit="DN/s", array=order.background),
         ]
+        diagnostic = order.sky_diagnostic
+        if diagnostic is not None:
+            for name, vector, unit in [
+                ("SLITLOW", diagnostic.bounds.low, "arcsec"),
+                ("SLITHIGH", diagnostic.bounds.high, "arcsec"),
+                ("BGERR", diagnostic.uncertainty, "DN/s"),
+                ("BGNOM", diagnostic.nominal, "DN/s"),
+            ]:
+                columns.append(fits.Column(name=name, format="E", unit=unit, array=vector))
+            columns.extend(
+                [
+                    fits.Column(name="BGELIG", format="I", array=diagnostic.eligible),
+                    fits.Column(
+                        name="BGUSED",
+                        format=f"{len(diagnostic.spatial)}X",
+                        array=diagnostic.selected.T,
+                    ),
+                ]
+            )
         extension = fits.BinTableHDU.from_columns(columns, name=f"ORDER{order.order:03d}")
+        if diagnostic is not None:
+            extension.header["BGEVID"] = diagnostic.bounds.evidence
+            extension.header["BGSUPP"] = diagnostic.bounds.support
+            if np.isfinite(diagnostic.bounds.scatter):
+                extension.header["BGSCAT"] = (
+                    diagnostic.bounds.scatter,
+                    "Edge residual scale [arcsec]",
+                )
+            extension.header["BGROW0"] = (diagnostic.spatial[0], "First background row [arcsec]")
+            extension.header["BGSTEP"] = (
+                np.median(np.diff(diagnostic.spatial)),
+                "Row spacing [arcsec]",
+            )
         extension.header["APPOS"] = aperture.position_arcsec
         extension.header["APSIGN"] = aperture.sign
         extension.header["APFWHM"] = aperture.fwhm_arcsec
@@ -344,6 +429,17 @@ def read_extracted_exposure(
             )
         if hdus[0].header.get("STAGE") != "EXTRACTED":
             raise ValueError(f"cached product is not an extracted spectrum: {input_path}")
+        extraction_settings = {
+            name: hdus[0].header.get(key, default)
+            for name, key, default in [
+                ("psf_radius", "PSFRAD", 1.0),
+                ("background_start", "BGSTART", 1.1),
+                ("background_width", "BGWIDTH", 2.0),
+            ]
+        }
+        fallback = hdus[0].header.get("BGFALL", False)
+        aperture_radius = hdus[0].header.get("APRAD", 1.0)
+        method = hdus[0].header.get("BGMETHOD", "spextool")
         for hdu in hdus[1:]:
             if not hdu.name.startswith("ORDER"):
                 continue
@@ -364,6 +460,10 @@ def read_extracted_exposure(
     return ExtractedExposure(
         orders=tuple(orders),
         profiles=(),
+        background_method=method,
+        aperture_radius=aperture_radius,
+        reference_fallback=fallback,
+        **extraction_settings,
         apertures=(),
         traces=(),
         source_path=Path(source_path),

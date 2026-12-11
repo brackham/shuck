@@ -43,6 +43,14 @@ permission to copy source text. Shuck loads its selected calibration assets from
 - `pro/mc_extpsspec.pro` — point-source extraction
 - supporting spatial-model/optimal-extraction routines called by `mc_extpsspec.pro`
 
+`background_method = spextool` retains Shuck's validated fixed sidebands, degree-zero sky and
+reference variance weighting. In IDL, `mc_extpsspec.pro` calls `mc_robustpoly1d.pro` on the
+selected slit rows, subtracts the fitted sky and adds its evaluated variance to the slit variance.
+Shuck's opt-in `on_slit` measures native illumination with the coordinate map corresponding to
+`mc_mkrectindcs2d.pro`. Its two-sided sky interpolation, shared-background covariance, fallback
+and veto are Shuck extensions. The extraction still uses the reference group trace and spatial
+profile. No B-frame sky subtraction enters either production method.
+
 For the automatic one-aperture path, `mc_findpeaks.pro` finds the maximum of the absolute,
 median-subtracted spatial profile, fits a Gaussian around it, and records the fitted center/sign.
 

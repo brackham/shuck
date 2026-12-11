@@ -36,7 +36,8 @@ Stage commands remain available independently for development and inspection.
 Reduction commands recompute extraction products by default. For iterative downstream work,
 `--reuse-extractions` may be passed to `shuck extract`, `shuck combine`, `shuck telluric`,
 `shuck merge`, or `shuckit`. Reuse is limited to complete combination groups whose checksummed
-extraction files are at least as new as their raw inputs. Because this does not fingerprint code,
+extraction files are at least as new as their raw inputs and match the requested background method.
+A legacy extraction without `BGMETHOD` counts as `spextool`. Because this does not fingerprint code,
 control parameters, or calibration products, a final reduction must run without this option.
 
 ## Calibration and reduction stages
@@ -98,7 +99,45 @@ B exposures are ignored in v0.1.
 - background width: 2.0 arcsec
 - background polynomial degree: 0
 
-Do not add adaptive aperture optimization until the reference implementation passes regression tests.
+The default `background_method = spextool` uses the original fixed background windows and
+variance calculation. The optional `on_slit` method measures both edges on each dark-subtracted,
+unflattened A exposure. Eight dispersion intervals per order provide spatial profiles from the
+continuum and from positive emission lines shared by the two interior shoulders. Line profiles
+subtract adjacent spectral samples. Oppositely signed edge gradients must have compatible shifts,
+strength, spatial scatter and support across the detector. With broad coverage, separate planes
+describe the lower and upper edges versus order number and dispersion position. Sparse, coherent
+evidence supports a constant displacement for each edge. The smallest reported edge scatter is
+half a spatial row. A wider detector search checks for coherent, out-of-range slit translations.
+
+In measured orders, intersect the nominal sky windows with the measured slit interior. Leave a
+margin of two spatial rows plus twice the edge scatter and exclude positions closer than 1.25
+source FWHM or within the configured aperture. Reject masked or nonfinite samples and nonpositive
+variances. Clip each side at four scaled MADs and require two retained samples per side. The sky
+at an aperture pixel interpolates the two inverse-variance means at their weighted spatial
+centroids. This accounts for a local linear background gradient and unequal sideband lengths.
+Propagate each sideband variance through the final extraction weights as a shared error across
+the source pixels. The formal uncertainties are conditional on the measured geometry, retained
+samples and profile. The variance map retains the reference rectification convention.
+
+If the edges are unmeasurable, warn and use the reference sky windows and constant sky for that
+exposure. The opt-in estimator still propagates the shared sky error. Review fallback exposures
+when drawing continuum or line-strength conclusions. A coherent displacement outside the supported
+search (about 1.1 arcsec for the 5-arcsec slit) stops reduction with the raw filename. An
+insufficiently sampled measured column returns NaN flux and uncertainty and extraction bit 8.
+There is no substitution of a one-sided sky estimate or interpolation across failed columns.
+
+Extracted FITS products identify `BGMETHOD`, `BGFALL`, `APRAD`, `PSFRAD`, `BGSTART` and `BGWIDTH`. In each valid
+on-slit order, `SLITLOW/HIGH` give the measured boundaries in arcseconds. `BGEVID`, `BGSUPP`
+and `BGSCAT` identify the evidence source, number of supporting tiles and scatter. Unmeasured
+bounds are NaN. `BGUSED` is a packed post-clipping bitmap in ascending slit position, with
+row coordinates `BGROW0 + i * BGSTEP`. Failed sky fits retain the post-clipping bitmap so
+the undersampled side can be inspected. `BGELIG` counts eligible rows before mask rejection.
+`BACKGROUND`, `BGERR` and `BGNOM` give the sky at the trace, its standard error and the
+reference-window estimate in DN/s. QA plots show native and rectified examples and the JSON
+summarizes coverage and rejected columns per order. Combined and downstream headers count
+fallback exposures (`NBGFALL`). Corrected and merged products also identify the standard's
+method and fallback count (`STDBG`, `STDBGF`).
+
 
 ### Spectral combination
 

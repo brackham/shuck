@@ -29,6 +29,8 @@ class MergedSpectrum:
     science_airmass: float | None = None
     standard_airmass: float | None = None
     observation_metadata: CombinedObservationMetadata | None = None
+    standard_fallback_exposures: int = 0
+    standard_background_method: str = "spextool"
 
 
 def _trim_order(order: ExtractedOrder) -> tuple[np.ndarray, ...]:
@@ -251,6 +253,8 @@ def merge_orders(
     science_airmass: float | None = None,
     standard_airmass: float | None = None,
     observation_metadata: CombinedObservationMetadata | None = None,
+    standard_fallback_exposures: int = 0,
+    standard_background_method: str = "spextool",
 ) -> MergedSpectrum:
     """Merge adjacent orders following SpeXTool ``mc_mergespec.pro``.
 
@@ -281,6 +285,8 @@ def merge_orders(
         science_airmass=science_airmass,
         standard_airmass=standard_airmass,
         observation_metadata=observation_metadata,
+        standard_fallback_exposures=standard_fallback_exposures,
+        standard_background_method=standard_background_method,
     )
 
 
@@ -304,7 +310,11 @@ def write_merged_spectrum(product: MergedSpectrum, path: str | Path) -> Path:
         header["STDAMASS"] = product.standard_airmass
     if product.science_airmass is not None and product.standard_airmass is not None:
         header["AMDIFF"] = product.standard_airmass - product.science_airmass
+    header["STDBG"] = product.standard_background_method
+    header["STDBGF"] = product.standard_fallback_exposures
     if product.observation_metadata is not None:
+        header["NBGFALL"] = product.observation_metadata.fallback_exposures
+        header["BGMETHOD"] = product.observation_metadata.background_method
         header["OBSMODE"] = product.observation_metadata.mode
         header["AVE_MJD"] = product.observation_metadata.mean_mjd
         header["RA"] = product.observation_metadata.ra

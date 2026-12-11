@@ -81,6 +81,12 @@ Version 0.1 supports iSHELL J3 and Kgas point-source observations reduced as A-S
 positive aperture, optimal extraction, ThAr wavelength calibration and rectification, spectral
 combination, A0V/Vega telluric correction using the iSHELL instrument profile, and order merging.
 
+For a displaced illuminated slit, set `background_method = on_slit` in the control file's
+`[extraction]` section to measure background regions from the detector. The default is
+`spextool`. Inspect the extraction QA and the number of fallback exposures in the combined and
+merged FITS headers when using the optional method.
+[Background selection and failure handling](docs/PIPELINE_SPEC.md#point-source-extraction)
+
 Deliberate exclusions include other iSHELL modes, A-B and extended-source extraction, multiple
 apertures, spectral shifting/pruning/shape correction, residual telluric shift fitting, xcleanspec,
 and GUI interaction. The pipeline has unit and synthetic numerical coverage and has run end to end
