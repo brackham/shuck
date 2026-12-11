@@ -335,6 +335,70 @@ def write_rectification_qa(
     return plot_path, metrics_path
 
 
+def _plot_background(product, axes):
+    """Show one detector crop and its order, using the accepted pixel bitmap."""
+    preview = product.slit_preview
+    order = next(o for o in product.orders if o.order == preview.order)
+    diag = order.sky_diagnostic
+    if diag is None:
+        for ax in axes:
+            ax.set_axis_off()
+        return
+    spatial = diag.spatial
+    n = len(order.flux)
+    mid = n // 2
+    sl = slice(max(0, mid - 96), mid + 96)
+    wave = order.wavelength_micron
+    ap = next(a for a in product.apertures if a.order == order.order)
+    aperture_radius = product.aperture_radius
+    for ax, image, extent in [
+        (axes[0], preview.image, preview.extent),
+        (axes[1], preview.rectified, (wave[0], wave[-1], spatial[0], spatial[-1])),
+    ]:
+        low, high = np.nanpercentile(image, [10, 94])
+        ax.imshow(
+            image, origin="lower", aspect="auto", extent=extent, cmap="gray", vmin=low, vmax=high
+        )
+
+    def native(v):
+        fraction = (v[sl] - spatial[0]) / np.ptp(spatial)
+        return tuple(p[0] + (p[-1] - p[0]) * fraction for p in (preview.x, preview.y))
+
+    for v, color, style, label in [
+        (np.full(n, spatial[0]), "tab:orange", "--", "flat"),
+        (np.full(n, spatial[-1]), "tab:orange", "--", None),
+        (diag.bounds.low, "tab:cyan", "-", "measured"),
+        (diag.bounds.high, "tab:cyan", "-", None),
+        (order.trace_arcsec - aperture_radius, "tab:pink", ":", "aperture"),
+        (order.trace_arcsec + aperture_radius, "tab:pink", ":", None),
+    ]:
+        if np.any(np.isfinite(v)):
+            axes[0].plot(*native(v), color=color, ls=style, lw=1.1, label=label)
+            axes[1].plot(wave, v, color=color, ls=style, lw=1)
+    accepted = diag.selected[:, sl]
+    axes[0].scatter(
+        preview.x[accepted],
+        preview.y[accepted],
+        s=1,
+        color="lime",
+        alpha=0.25,
+        label="accepted sky",
+    )
+    i, j = np.nonzero(diag.selected[:, ::8])
+    axes[1].scatter(wave[::8][j], spatial[i], s=1, color="lime", alpha=0.3)
+    axes[0].legend(loc="upper right", fontsize=7, ncols=2)
+    axes[0].set(
+        xlabel="Detector column (processing orientation)",
+        ylabel="Detector row",
+        title=f"Order {order.order} · {diag.bounds.evidence}",
+    )
+    axes[1].set(
+        xlabel="Wavelength (µm)",
+        ylabel="Slit position (arcsec)",
+        title=f"Selected sky samples · source FWHM {ap.fwhm_arcsec:.2f}″",
+    )
+
+
 def write_extraction_qa(
     product: ExtractedExposure,
     output_prefix: str | Path,
@@ -350,7 +414,12 @@ def write_extraction_qa(
     fwhm = np.array([aperture.fwhm_arcsec for aperture in product.apertures])
     trace_rms = np.array([trace.rms_arcsec for trace in product.traces])
 
-    figure, axes = plt.subplots(2, 2, figsize=(13, 9), constrained_layout=True)
+    has_preview = product.slit_preview is not None
+    figure, axes = plt.subplots(
+        3 if has_preview else 2, 2, figsize=(13, 12 if has_preview else 9), constrained_layout=True
+    )
+    if has_preview:
+        _plot_background(product, axes[2])
     profile_grid = np.stack([profile.normalized_flux for profile in product.profiles])
     spatial = product.profiles[0].spatial_arcsec
     profile_limit = np.nanpercentile(np.abs(profile_grid), 99)
@@ -416,6 +485,11 @@ def write_extraction_qa(
     }
     metrics = {
         "input_file": product.source_path.name,
+        "background_method": product.background_method,
+        "background_start_arcsec": product.background_start,
+        "background_width_arcsec": product.background_width,
+        "psf_radius_arcsec": product.psf_radius,
+        "aperture_radius_arcsec": product.aperture_radius,
         "order_count": len(product.orders),
         "valid_aperture_count": sum(aperture.valid for aperture in product.apertures),
         "valid_trace_count": sum(trace.valid for trace in product.traces),
@@ -429,6 +503,34 @@ def write_extraction_qa(
         "finite_flux_fraction": finite_fraction,
         "median_signal_to_noise": median_snr,
     }
+    if product.background_method == "on_slit":
+        background = {}
+        for order in product.orders:
+            diag = order.sky_diagnostic
+            if diag is None:
+                background[str(order.order)] = {"evidence": "invalid_trace_or_aperture"}
+                continue
+            n = diag.selected.sum(axis=0)
+
+            def median(values):
+                finite = values[np.isfinite(values)]
+                return float(np.median(finite)) if finite.size else None
+
+            background[str(order.order)] = {
+                "evidence": diag.bounds.evidence,
+                "edge_tiles": diag.bounds.support,
+                "edge_scatter_arcsec": median(np.array([diag.bounds.scatter])),
+                "nominal_edges_arcsec": [float(diag.spatial[0]), float(diag.spatial[-1])],
+                "median_edges_arcsec": [median(diag.bounds.low), median(diag.bounds.high)],
+                "fallback_fraction": float(diag.bounds.evidence == "reference_fallback"),
+                "failed_fraction": float(np.mean(~np.isfinite(order.flux))),
+                "median_accepted_rows": median(n),
+                "median_accepted_fraction": median(n / np.maximum(1, diag.eligible)),
+                "median_sky_dn_per_s": median(order.background),
+                "median_sky_sigma_dn_per_s": median(diag.uncertainty),
+                "median_sky_minus_nominal_dn_per_s": median(order.background - diag.nominal),
+            }
+        metrics["background_by_order"] = background
     metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
     return plot_path, metrics_path
 

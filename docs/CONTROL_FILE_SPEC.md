@@ -193,6 +193,15 @@ These paths are relative to the control file. The default control-file location 
 entire night directory portable when it is moved as a unit. When an explicit output path is outside
 the night directory, setup writes paths relative to that control-file location.
 
+## Background selection
+
+The optional `[extraction] background_method` takes `spextool` (default, including older files)
+or `on_slit`. Setup writes the reference default. To request detector-measured background
+selection for all science and standard extractions in a plan, set `background_method = on_slit`
+in its existing extraction section. The source aperture, trace and nominal sideband parameters
+retain their usual units. See [the pipeline specification](PIPELINE_SPEC.md#point-source-extraction)
+for sample selection, fallback warnings, and FITS diagnostics. Reuse checks the requested method.
+
 ## Reduction defaults
 
 ```text
@@ -202,6 +211,7 @@ n_apertures = 1
 optimal = true
 psf_radius = 1.0
 aperture_radius = 1.0
+background_method = spextool
 background_start = 1.1
 background_width = 2.0
 background_degree = 0

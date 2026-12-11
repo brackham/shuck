@@ -54,6 +54,8 @@ class TelluricCorrection:
     ip_coefficients: np.ndarray
     ip_coefficients_path: Path
     vega_model_path: Path
+    background_method: str = "spextool"
+    fallback_exposures: int = 0
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,8 @@ class TelluricCorrectedSpectrum:
     science_airmass: float | None
     standard_airmass: float | None
     science_metadata: CombinedObservationMetadata | None
+    standard_fallback_exposures: int = 0
+    standard_background_method: str = "spextool"
 
 
 def load_vega_model(spextool_directory: str | Path) -> VegaModel:
@@ -365,6 +369,8 @@ def build_telluric_correction(
         earth_lsr_velocity_kms=earth_velocity,
         applied_velocity_shift_kms=velocity_shift,
         standard_airmass=metadata.mean_airmass,
+        background_method=metadata.background_method,
+        fallback_exposures=metadata.fallback_exposures,
         slit_width_arcsec=metadata.slit_width_arcsec,
         ip_coefficients=coefficients,
         ip_coefficients_path=ip_coefficients_path,
@@ -451,6 +457,8 @@ def apply_telluric_correction(
         science_airmass=None if science.metadata is None else science.metadata.mean_airmass,
         standard_airmass=correction.standard_airmass,
         science_metadata=science.metadata,
+        standard_fallback_exposures=correction.fallback_exposures,
+        standard_background_method=correction.background_method,
     )
 
 
@@ -474,6 +482,8 @@ def write_telluric_correction(product: TelluricCorrection, path: str | Path) -> 
     header = fits.Header()
     header["SHUCKVER"] = "0.1.0.dev0"
     header["STAGE"] = "TELLURIC"
+    header["BGMETHOD"] = product.background_method
+    header["NBGFALL"] = product.fallback_exposures
     header["STDGRP"] = product.standard_group
     header["BMAG"] = product.b_magnitude
     header["VMAG"] = product.v_magnitude
@@ -518,7 +528,11 @@ def write_corrected_spectrum(product: TelluricCorrectedSpectrum, path: str | Pat
     header["STAGE"] = "CORRECTED"
     header["SCIGRP"] = product.science_group
     header["STDGRP"] = product.standard_group
+    header["STDBG"] = product.standard_background_method
+    header["STDBGF"] = product.standard_fallback_exposures
     if product.science_metadata is not None:
+        header["NBGFALL"] = product.science_metadata.fallback_exposures
+        header["BGMETHOD"] = product.science_metadata.background_method
         header["OBSMODE"] = product.science_metadata.mode
         header["AVE_MJD"] = product.science_metadata.mean_mjd
         header["RA"] = product.science_metadata.ra

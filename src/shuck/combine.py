@@ -23,6 +23,8 @@ class CombinedObservationMetadata:
     mean_airmass: float
     slit_width_arcsec: float
     plate_scale_arcsec_per_pixel: float
+    background_method: str = "spextool"
+    fallback_exposures: int = 0
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,8 @@ def _combine_observation_metadata(
         raise ValueError("cannot combine exposures with different plate scales")
     return CombinedObservationMetadata(
         mode=modes.pop(),
+        background_method=exposures[0].background_method,
+        fallback_exposures=sum(e.reference_fallback for e in exposures),
         mean_mjd=float(np.mean([item.mjd_obs for item in complete])),
         ra=complete[0].ra,
         dec=complete[0].dec,
@@ -109,6 +113,8 @@ def combine_exposures(
 
     if not exposures:
         raise ValueError("at least one extracted exposure is required")
+    if len({e.background_method for e in exposures}) != 1:
+        raise ValueError("cannot combine exposures extracted with different background methods")
     order_numbers = tuple(order.order for order in exposures[0].orders)
     if scale_order not in order_numbers:
         raise ValueError(f"scale order {scale_order} is absent from extracted spectra")
@@ -196,6 +202,8 @@ def write_combined_spectrum(
     header["SIGCLIP"] = product.sigma_clip
     header["NINPUTS"] = len(product.input_files)
     if product.metadata is not None:
+        header["NBGFALL"] = product.metadata.fallback_exposures
+        header["BGMETHOD"] = product.metadata.background_method
         header["OBSMODE"] = product.metadata.mode
         header["AVE_MJD"] = product.metadata.mean_mjd
         header["AIRMASS"] = product.metadata.mean_airmass

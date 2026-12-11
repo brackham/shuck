@@ -88,6 +88,7 @@ class ExtractionSettings:
     background_width: float
     background_degree: int
     trace_degree: int
+    background_method: str = "spextool"
 
 
 @dataclass(frozen=True)
@@ -312,6 +313,9 @@ def parse_control_text(text: str, *, source_path: str | Path | None = None) -> C
         background_start=_config_float(parser, "extraction", "background_start"),
         background_width=_config_float(parser, "extraction", "background_width"),
         background_degree=_config_int(parser, "extraction", "background_degree"),
+        background_method=parser.get(
+            "extraction", "background_method", fallback="spextool"
+        ).strip(),
         trace_degree=_config_int(parser, "extraction", "trace_degree"),
     )
     combine = CombineSettings(
@@ -973,6 +977,7 @@ def render_control_file(control: ControlFile, *, review_notes: Iterable[str] = (
             f"optimal = {_render_bool(control.extraction.optimal)}",
             f"psf_radius = {control.extraction.psf_radius}",
             f"aperture_radius = {control.extraction.aperture_radius}",
+            f"background_method = {control.extraction.background_method}",
             f"background_start = {control.extraction.background_start}",
             f"background_width = {control.extraction.background_width}",
             f"background_degree = {control.extraction.background_degree}",
@@ -1922,6 +1927,8 @@ def _telluric_group_problem(members: list[DataFrame]) -> str | None:
 
 
 def _validate_v01_settings(control: ControlFile, error: Callable[[str, str], None]) -> None:
+    if control.extraction.background_method not in {"spextool", "on_slit"}:
+        error("unsupported-setting", "extraction.background_method must be spextool or on_slit")
     expected = (
         (control.extraction.reduction_mode, "A-Sky/Dark", "extraction.reduction_mode"),
         (control.extraction.n_apertures, 1, "extraction.n_apertures"),
