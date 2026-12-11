@@ -91,7 +91,6 @@ def _redraw(sources, stage, group, diagnostic, output, signature, standard):
 
 def select_spectral_plots(night, *, refresh):
     """Select companion figures only while their inputs and heading metadata match."""
-    directory = night.qa / "spectral-plots"
     for group in night.groups.values():
         for stage, suffix in (
             ("combination", "combined"),
@@ -102,7 +101,10 @@ def select_spectral_plots(night, *, refresh):
                 continue
             diag = group.diagnostics[stage]
             source = night.proc / f"{group.id}.{suffix}.fits"
-            output = directory / f"{stage}_{group.id}.png"
+            output = night.paths.refreshed(stage, group.id)
+            if not refresh and not output.exists():
+                output = night.paths.legacy_plots / output.name
+            directory = output.parent
             if not source.is_file() or (not refresh and not output.is_file()):
                 continue
             sources = [source]
@@ -131,6 +133,6 @@ def select_spectral_plots(night, *, refresh):
                         image.replace(output)
                 with Image.open(output) as image:
                     if image.info.get("Shuck-QA") == signature:
-                        diag.png = output
+                        diag.refreshed_png = output
             except (ValueError, OSError, KeyError, TypeError) as exc:
                 group.issues.append(f"Could not load {stage} companion plot: {exc}")

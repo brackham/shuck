@@ -70,6 +70,19 @@ with observational headings. Both commands preserve the raw data, scientific FIT
 original diagnostics. The report opens offline and travels with the night directory.
 [Report contents, metric definitions and legacy products](docs/PIPELINE_SPEC.md#night-qa-report)
 
+New reductions put the PNG and JSON pairs under `qa/diagnostics/`. To browse by category
+in Finder, open `index.html` inside `science/`, `standard/`, `calibrations/`, or
+`extractions/`. Ordinary report generation also reads older, flat QA directories. To preview
+and then organize one of those directories, run
+
+```bash
+shuck qa /path/to/night/night.shuck --organize --dry-run
+shuck qa /path/to/night/night.shuck --organize
+```
+
+Check the terminal for conflicts or unrecognized files. The extraction index also lists
+saved extraction diagnostics outside the current galleries.
+
 ### Review ambiguous associations
 
 When setup finds several compatible standard groups, it leaves the affected telluric assignments

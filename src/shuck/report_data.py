@@ -12,12 +12,9 @@ from astropy.io import fits
 from astropy.time import Time
 
 from shuck.control import SMALL_DARK_GROUP_SIZE, ControlFile, FrameType
-from shuck.provenance import plan_digest
+from shuck.provenance import combined_inputs, plan_digest
 from shuck.qa_metadata import GroupObservation, Observation, integration, number, order_median
-
-
-def basename(value):
-    return isinstance(value, str) and value not in ("", ".", "..") and Path(value).name == value
+from shuck.qa_paths import QAPaths, basename
 
 
 def _json(path, issues):
@@ -46,17 +43,16 @@ class Diagnostic:
     png: Path
     json: Path
     metrics: dict
+    refreshed_png: Path | None = None
+
+    @property
+    def display_png(self):
+        return self.refreshed_png or self.png
 
     @classmethod
-    def read(cls, qa, stage, key, issues):
-        prefix = qa / f"{stage}_{key}"
-        path = Path(f"{prefix}.json")
-        # Original QA writers replaced the last suffix (e.g. the .a beam).
-        if not path.exists() and not Path(f"{prefix}.png").exists():
-            legacy = prefix.with_suffix(".json")
-            if legacy.exists() or legacy.with_suffix(".png").exists():
-                path = legacy
-        return cls(path.with_suffix(".png"), path, _json(path, issues))
+    def read(cls, paths, stage, key, issues, group=None):
+        png, metrics = paths.discover(stage, key, group)
+        return cls(png, metrics, _json(metrics, issues))
 
 
 @dataclass
@@ -106,7 +102,7 @@ class Group:
 @dataclass
 class Night:
     control: ControlFile
-    qa: Path
+    paths: QAPaths
     proc: Path
     cal: Path
     summary: dict
@@ -118,17 +114,23 @@ class Night:
     instruments: set[str] = field(default_factory=set)
 
     @property
+    def qa(self):
+        return self.paths.root
+
+    @property
     def source(self):
         return self.control.source_path.resolve()
 
 
-def _exposure(night, raw_dir, log, name, scale):
+def _exposure(night, raw_dir, log, name, scale, group):
     stem = Path(name).stem
-    diag = Diagnostic.read(night.qa, "extraction", stem, night.issues)
+    diag = Diagnostic.read(night.paths, "extraction", stem, night.issues, group)
     if diag.metrics.get("input_file", name) != name:
         night.issues.append(f"Extraction QA identifies a different file for {name}")
         diag = Diagnostic(
-            night.qa / f"unavailable_{stem}.png", night.qa / f"unavailable_{stem}.json", {}
+            night.paths.root / f"unavailable_{stem}.png",
+            night.paths.root / f"unavailable_{stem}.json",
+            {},
         )
     extracted = _header(night.proc / f"{stem}.extracted.fits", night.issues)
     raw = log.get(name) or _header(raw_dir / name, night.issues)
@@ -191,7 +193,7 @@ def _group(night, frames, raw_dir, log):
     key, role = first.comb_id, first.frametype
     stages = ["combination"] + (["merge", "telluric"] if role == FrameType.SCIENCE else [])
     issues = []
-    diagnostics = {stage: Diagnostic.read(night.qa, stage, key, issues) for stage in stages}
+    diagnostics = {stage: Diagnostic.read(night.paths, stage, key, issues) for stage in stages}
     combined = _header(night.proc / f"{key}.combined.fits", issues)
     merged = _header(night.proc / f"{key}.merged.fits", issues) if role == FrameType.SCIENCE else {}
     stellar = (
@@ -202,12 +204,9 @@ def _group(night, frames, raw_dir, log):
         zip(combo.get("input_files") or [], combo.get("scale_factors") or [], strict=False)
     )
     inputs = []
-    for line in combined.get("HISTORY", []):
-        if line.startswith("INPUT "):
-            name, _, scale = line[6:].rpartition(" SCALE ")
-            if name:
-                inputs.append(name)
-                scales[name] = scale
+    for name, scale in combined_inputs(combined):
+        inputs.append(name)
+        scales[name] = scale
     merged_inputs = [line[8:] for line in merged.get("HISTORY", []) if line.startswith("SCIENCE ")]
     if merged_inputs and inputs and set(merged_inputs) != set(inputs):
         issues.append("Merged and combined inputs differ. Totals describe the merged spectrum.")
@@ -229,7 +228,7 @@ def _group(night, frames, raw_dir, log):
     if not known:
         issues.append("Combined membership unavailable. Gallery shows planned exposures.")
     exposures = [
-        _exposure(night, raw_dir, log, n, scales.get(n))
+        _exposure(night, raw_dir, log, n, scales.get(n), key)
         for n in (members or sorted(planned))
         if basename(n)
     ]
@@ -253,7 +252,7 @@ def _group(night, frames, raw_dir, log):
     if combo_members and set(combo_members) != set(members):
         by_name = {exp.name: exp for exp in exposures}
         combo_rows = [
-            (by_name.get(n) or _exposure(night, raw_dir, log, n, scales.get(n))).obs
+            (by_name.get(n) or _exposure(night, raw_dir, log, n, scales.get(n), key)).obs
             for n in combo_members
             if basename(n)
         ]
@@ -323,7 +322,7 @@ def collect(control):
     base = source.resolve().parent
     night = Night(
         control,
-        base / control.shuck.qa_dir,
+        QAPaths.from_control(control),
         base / control.shuck.proc_dir,
         base / control.shuck.calib_dir,
         {},
@@ -371,7 +370,7 @@ def collect(control):
     for cal in control.calibrations:
         if basename(cal.calib_id):
             night.calibrations[cal.calib_id] = {
-                stage: Diagnostic.read(night.qa, stage, cal.calib_id, night.issues)
+                stage: Diagnostic.read(night.paths, stage, cal.calib_id, night.issues)
                 for stage in ("flat", "wavecal", "rectification")
             }
     active = [r for rows in groups.values() for r in rows]

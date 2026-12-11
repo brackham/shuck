@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from shuck.control import FrameType
 from shuck.qa_metadata import fmt, order_median
+from shuck.qa_paths import CATEGORIES
 from shuck.report_data import background_counts, collect
 from shuck.report_plots import select_spectral_plots
 
@@ -64,6 +65,12 @@ def section(title, body, anchor):
 
 
 def _write(path, data):
+    if path.resolve() != path:
+        raise ValueError(f"Report destination follows a symlink: {path}")
+    if path.suffix == ".html" and path.is_file():
+        with path.open("rb") as stream:
+            if b" | Shuck QA</title>" not in stream.read(8192):
+                raise ValueError(f"Report destination contains a different document: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=path.parent) as tmp:
         staged = Path(tmp) / path.name
@@ -72,13 +79,22 @@ def _write(path, data):
 
 
 def page(night, path, title, subtitle, sections, parent=None):
-    index = night.qa / "index.html"
+    index = night.paths.report()
     nav = link(path, index, "Night overview") if path != index else "Night overview"
+    if path != index:
+        category = path.relative_to(night.paths.root).parts[0]
+        category_index = night.paths.report(category)
+        if path != category_index:
+            nav += " / " + link(path, category_index, CATEGORIES[category])
+    else:
+        nav += " " + " ".join(
+            link(path, night.paths.report(c), title) for c, title in CATEGORIES.items()
+        )
     if parent:
         nav += " / " + link(path, parent[0], parent[1])
     jumps = " ".join(f'<a href="#{anchor}">{e(name)}</a>' for name, _, anchor in sections)
     body = "".join(section(*s) for s in sections)
-    css, js = [url(path, night.qa / "assets" / n) for n in ("report.css", "sort.js")]
+    css, js = [url(path, night.paths.asset(n)) for n in ("report.css", "sort.js")]
     status = ""
     if night.currency:
         status = f'<p class="status">{e(night.currency)}</p>'
@@ -95,15 +111,15 @@ def page(night, path, title, subtitle, sections, parent=None):
 
 
 def group_path(night, group):
-    return night.qa / group.role.value / f"{group.id}.html"
+    return night.paths.report(group.role.value, group.id)
 
 
 def gallery_path(night, group):
-    return night.qa / "extractions" / f"{group.id}.html"
+    return night.paths.report("extractions", group.id)
 
 
 def cal_path(night, key):
-    return night.qa / "calibrations" / f"{key}.html"
+    return night.paths.report("calibrations", key)
 
 
 def group_link(night, page, key):
@@ -114,10 +130,14 @@ def group_link(night, page, key):
 def figure(page, diagnostic, title):
     d = diagnostic
     caption = []
-    if d.png.is_file():
-        href = url(page, d.png)
+    if d.display_png.is_file():
+        href = url(page, d.display_png)
         picture = f'<a href="{href}"><img loading="lazy" src="{href}" alt="{e(title)}"></a>'
-        caption.append(link(page, d.png, "Full-resolution PNG"))
+        caption.append(
+            link(page, d.display_png, "Refreshed PNG" if d.refreshed_png else "Full-resolution PNG")
+        )
+        if d.refreshed_png and d.png.is_file():
+            caption.append(link(page, d.png, "Original PNG"))
     else:
         picture = "<p>Figure unavailable.</p>"
     if d.json.is_file():
@@ -374,9 +394,11 @@ def _group_page(night, group):
         for sci in night.groups.values():
             if sci.standard == g.id and sci.role == FrameType.SCIENCE:
                 body += "<p>" + group_link(night, path, sci.id)
-                if sci.diagnostics["telluric"].png.is_file():
+                if sci.diagnostics["telluric"].display_png.is_file():
                     body += " · " + link(
-                        path, sci.diagnostics["telluric"].png, "Observed standard and modified Vega"
+                        path,
+                        sci.diagnostics["telluric"].display_png,
+                        "Observed standard and modified Vega",
                     )
                 body += "</p>"
     sections.append(("Associated products", body, "associations"))
@@ -481,7 +503,7 @@ def _observing_times(night, path):
 
 
 def _overview(night):
-    path = night.qa / "index.html"
+    path = night.paths.report()
     science = [g for g in night.groups.values() if g.role == FrameType.SCIENCE]
     standards = [g for g in night.groups.values() if g.role == FrameType.STANDARD]
     dates = sorted({g.obs.date for g in night.groups.values() if g.obs.date})
@@ -647,6 +669,67 @@ def _overview(night):
     return path
 
 
+def _category_indexes(night):
+    for category, title in CATEGORIES.items():
+        path = night.paths.report(category)
+        if category == "calibrations":
+            headers = ["Calibration set", "Mode", "Associated groups"]
+            rows = [
+                (
+                    link(path, cal_path(night, c.calib_id), c.calib_id),
+                    e(c.mode),
+                    ", ".join(
+                        group_link(night, path, g.id)
+                        for g in night.groups.values()
+                        if c.calib_id in g.calibrations
+                    )
+                    or "—",
+                )
+                for c in night.control.calibrations
+                if c.calib_id in night.calibrations
+            ]
+        else:
+            headers = ["Combination group", "Target", "Mode", "Role", "Included exposures"]
+            rows = [
+                (
+                    link(path, night.paths.report(category, g.id), g.id),
+                    e(g.obs.target),
+                    e(g.obs.mode),
+                    e(g.role.value),
+                    e(g.obs.count),
+                )
+                for g in night.groups.values()
+                if category == "extractions" or category == g.role.value
+            ]
+        sections = [("Available reports", table(headers, rows), "reports")]
+        if category == "extractions":
+            shown = {
+                p
+                for g in night.groups.values()
+                for x in g.exposures
+                for p in (x.diagnostic.png, x.diagnostic.json)
+            }
+            extra = sorted(
+                p
+                for p in night.paths.diagnostics.rglob("extraction_*")
+                if p.is_file() and p.suffix in (".png", ".json") and p not in shown
+            )
+            if extra:
+                sections.append(
+                    (
+                        "Additional extraction diagnostics",
+                        "<ul>"
+                        + "".join(
+                            "<li>" + link(path, p, p.relative_to(night.paths.diagnostics)) + "</li>"
+                            for p in extra
+                        )
+                        + "</ul>",
+                        "additional",
+                    )
+                )
+        page(night, path, title, night.source.stem, sections)
+
+
 def generate_report(control, *, refresh_plots=False) -> Path:
     """Write local HTML from an existing plan, FITS headers and QA sidecars."""
     night = collect(control)
@@ -654,10 +737,11 @@ def generate_report(control, *, refresh_plots=False) -> Path:
     select_spectral_plots(night, refresh=refresh_plots)
     for filename in ("report.css", "sort.js"):
         source = Path(__file__).with_name("report_assets") / filename
-        _write(night.qa / "assets" / filename, source.read_bytes())
+        _write(night.paths.asset(filename), source.read_bytes())
     for group in night.groups.values():
         _group_page(night, group)
     for cal in control.calibrations:
         if cal.calib_id in night.calibrations:
             _calibration(night, cal)
+    _category_indexes(night)
     return _overview(night)

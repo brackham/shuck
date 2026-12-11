@@ -17,6 +17,7 @@ from shuck.control import (
 )
 from shuck.io import write_fits_observation_log
 from shuck.pipeline import run_pipeline
+from shuck.qa_organize import plan_organization
 from shuck.report import generate_report
 
 STAGES = ("calibrate", "extract", "combine", "telluric", "merge")
@@ -55,6 +56,14 @@ def build_parser() -> argparse.ArgumentParser:
     qa = subparsers.add_parser("qa", help="Build a static HTML report from saved products.")
     qa.add_argument("control_file")
     qa.add_argument(
+        "--organize",
+        action="store_true",
+        help="Move recognized legacy diagnostics into stage directories.",
+    )
+    qa.add_argument(
+        "--dry-run", action="store_true", help="Preview --organize without writing files."
+    )
+    qa.add_argument(
         "--refresh-plots",
         action="store_true",
         help="Also redraw combined, telluric and merged figures from saved FITS spectra.",
@@ -82,7 +91,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (OSError, ValueError) as exc:
             print(f"shuck: cannot read QA control file: {exc}", file=sys.stderr)
             return 2
-        return _report(control, refresh_plots=args.refresh_plots)
+        if args.dry_run and (not args.organize or args.refresh_plots):
+            parser.error("--dry-run requires --organize and cannot refresh plots")
+        conflicts = False
+        if args.organize:
+            try:
+                plan = plan_organization(control)
+                for src, dst in plan.moves.items():
+                    print(
+                        f"{src.relative_to(plan.paths.root)} → {dst.relative_to(plan.paths.root)}"
+                    )
+                for message in plan.messages:
+                    print(f"shuck: review: {message}", file=sys.stderr)
+                conflicts = plan.conflicts
+                changed = sum(
+                    a != b for a, b in zip(plan.entries, plan.updated_entries(), strict=True)
+                )
+                print(
+                    f"{len(plan.moves)} diagnostic files to organize, "
+                    f"{changed} QA manifest paths to update"
+                )
+                if args.dry_run:
+                    return int(conflicts)
+                plan.apply()
+            except (OSError, ValueError) as exc:
+                print(f"shuck: could not organize QA: {exc}", file=sys.stderr)
+                return 2
+        return _report(control, refresh_plots=args.refresh_plots and not conflicts) or int(
+            conflicts
+        )
     if args.command == "setup":
         try:
             result = build_setup_control(

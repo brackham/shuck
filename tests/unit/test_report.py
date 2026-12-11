@@ -12,9 +12,11 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-from shuck import cli
+from shuck import cli, pipeline
 from shuck.control import DataFrame, FrameType, parse_control_file, write_control_file
 from shuck.provenance import plan_digest
+from shuck.qa_organize import plan_organization
+from shuck.qa_paths import QAPaths, diagnostic_pair
 from shuck.report import generate_report
 from shuck.report_data import collect
 
@@ -153,7 +155,7 @@ def test_portable_report_cli_integrity_and_idempotence(archive, monkeypatch, cap
         doc = Links()
         doc.feed(p.read_text())
         pages[p] = doc
-    assert len(pages) == 8
+    assert len(pages) == 12
     index = (qa / "index.html").read_text()
     assert "2026-04-27 04:00:00" in index and "2026-04-27 04:30:00" in index
     for path, doc in pages.items():
@@ -168,7 +170,7 @@ def test_portable_report_cli_integrity_and_idempotence(archive, monkeypatch, cap
     assert "Star &lt;&amp; &quot;x&quot;&gt;" in text
     assert "extraction_late.png" not in text
     assert "../extraction_late.png" in pages[qa / "extractions/visit 1.html"].images
-    assert len(list((qa / "calibrations").glob("*.html"))) == 1
+    assert len(list((qa / "calibrations").glob("*.html"))) == 2
     assert "visit%201.html" in (qa / "standard/std.html").read_text()
     assert "visit%202.html" in (qa / "standard/std.html").read_text()
     assert "Figure unavailable" in (qa / "science/visit 2.html").read_text()
@@ -230,9 +232,12 @@ def test_refresh_merged_from_saved_arrays_preserves_originals(archive):
     fits.HDUList([primary_hdu, table]).writeto(fits_path)
     original = hashes([fits_path, qa / "merge_visit 1.json"])
     generate_report(archive, refresh_plots=True)
-    assert (qa / "spectral-plots/merge_visit 1.png").stat().st_size > 1000
+    assert (qa / "diagnostics/merge/refreshed/merge_visit 1.png").stat().st_size > 1000
     generate_report(archive)
-    assert "spectral-plots/merge_visit%201.png" in (qa / "science/visit 1.html").read_text()
+    assert (
+        "diagnostics/merge/refreshed/merge_visit%201.png"
+        in (qa / "science/visit 1.html").read_text()
+    )
     assert hashes(original) == original
 
 
@@ -266,3 +271,151 @@ def test_documented_observer_assumptions(archive):
     )
     html = generate_report(archive).parent / "standard/std.html"
     assert all(word in html.read_text() for word in ("Assumed velocity", "A9 V", "Correction FITS"))
+
+
+def test_organize_preview_and_archive_integrity(archive, capsys):
+    root = archive.source_path.parent
+    qa = root / "qa"
+    user_file = qa / "observer notes.png"
+    user_file.write_bytes(b"private notes")
+    historical = qa / "extraction_not-planned.json"
+    put_json(historical, {"input_file": "not-planned.fits", "order_count": 32})
+    omitted = qa / "extraction_omit.json"
+    put_json(omitted, {"input_file": "omit.fits", "order_count": 32})
+    summary = root / "proc/shuck_pipeline_summary.json"
+    old = {
+        "through": "merge",
+        "qa_files": ["/old/night/qa/extraction_late.png"],
+        "control_file": "/old/night/test.shuck",
+        "runtime_seconds": 44,
+    }
+    put_json(summary, old)
+    timestamp = summary.stat().st_mtime_ns
+    plan = plan_organization(archive)
+    expected = {dst: src.read_bytes() for src, dst in plan.moves.items()}
+    before = hashes(p for p in root.rglob("*") if p.is_file())
+    args = ["qa", str(archive.source_path), "--organize"]
+    assert cli.main([*args, "--dry-run"]) == 0
+    assert hashes(p for p in root.rglob("*") if p.is_file()) == before
+    assert "observer notes.png" in capsys.readouterr().err
+    assert cli.main(args) == 0
+    assert all(dst.read_bytes() == content for dst, content in expected.items())
+    assert all(not p.exists() for p in plan.moves)
+    assert (qa / "diagnostics/extraction/visit 1/extraction_late.a.png").is_file()
+    assert (qa / "diagnostics/extraction/visit 1/extraction_omit.json").is_file()
+    assert (qa / "diagnostics/unassigned/extraction/extraction_not-planned.json").is_file()
+    assert "extraction_not-planned.json" in (qa / "extractions/index.html").read_text()
+    assert "extraction_omit.json" in (qa / "extractions/index.html").read_text()
+    assert set(p.name for p in qa.iterdir() if p.is_file()) == {"index.html", user_file.name}
+    current = json.loads(summary.read_text())
+    assert current == {
+        **old,
+        "qa_files": ["../qa/diagnostics/extraction/visit 1/extraction_late.a.png"],
+    }
+    assert summary.stat().st_mtime_ns == timestamp
+    after = hashes(p for p in root.rglob("*") if p.is_file())
+    assert all(
+        after[p] == digest for p, digest in before.items() if p not in plan.moves and p != summary
+    )
+    assert cli.main(args) == 0 and cli.main(args[:2]) == 0
+    assert hashes(p for p in root.rglob("*") if p.is_file()) == after
+
+
+def test_collision_preserves_both_pairs_and_manifest(archive):
+    paths = QAPaths.from_control(archive)
+    src = paths.root / "extraction_late.png"
+    dest, sidecar = diagnostic_pair(paths.prefix("extraction", "late.a", "visit 1"))
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(b"different exposure")
+    plan = plan_organization(archive)
+    assert plan.conflicts
+    assert src not in plan.moves and src.with_suffix(".json") not in plan.moves
+    plan.apply()
+    assert dest.read_bytes() == b"different exposure" and src.read_bytes() == b"existing QA"
+    assert not sidecar.exists()
+    # An interrupted copy that already has identical bytes can finish on retry.
+    dest.write_bytes(src.read_bytes())
+    plan = plan_organization(archive)
+    assert not plan.conflicts
+    plan.apply()
+    assert not src.exists() and sidecar.is_file()
+
+
+def test_ambiguous_recorded_membership_preserved_as_unassigned(archive):
+    root = archive.source_path.parent
+    put_json(
+        root / "qa/combination_previous.json",
+        {"input_files": ["late.a.fits"], "scale_factors": [1]},
+    )
+    plan = plan_organization(archive)
+    dest = plan.moves[root / "qa/extraction_late.json"]
+    assert (
+        dest.relative_to(root / "qa").as_posix()
+        == "diagnostics/unassigned/extraction/extraction_late.a.json"
+    )
+    assert any("multiple recorded groups" in n for n in plan.messages)
+
+
+@pytest.mark.parametrize("organized", [False, True])
+def test_reused_extraction_manifest_records_discovered_pair(archive, monkeypatch, organized):
+    root = archive.source_path.parent
+    if organized:
+        plan_organization(archive).apply()
+    row = next(f for f in archive.data if f.filename == "late.a.fits")
+    control = replace(
+        archive, data=(row,), extraction=replace(archive.extraction, background_method="on_slit")
+    )
+    monkeypatch.setattr(pipeline, "load_ishell_detector_calibration", lambda *a: None)
+    monkeypatch.setattr(
+        pipeline, "load_flat_info", lambda *a: SimpleNamespace(plate_scale_arcsec_per_pixel=0.12)
+    )
+    monkeypatch.setattr(pipeline, "read_ishell_raw_metadata", lambda *a: None)
+    monkeypatch.setattr(pipeline, "read_extracted_exposure", lambda *a, **k: object())
+    result = pipeline.run_pipeline(control, through="extract", reuse_extractions=True)
+    assert len(result.qa_files) == 2
+    if organized:
+        assert all(p.parent == root / "qa/diagnostics/extraction/visit 1" for p in result.qa_files)
+    else:
+        assert all(p.parent == root / "qa" for p in result.qa_files)
+    entries = json.loads(result.summary_file.read_text())["qa_files"]
+    assert all(not Path(path).is_absolute() for path in entries)
+    assert tuple((result.summary_file.parent / p).resolve() for p in entries) == result.qa_files
+
+
+def test_empty_night_category_navigation_and_reserved_group_id(archive):
+    root = archive.source_path.parent
+    reserved = replace(archive, data=(replace(archive.data[0], comb_id="index"),))
+    generate_report(reserved)
+    qa = root / "qa"
+    assert "groups/index.html" in (qa / "science/index.html").read_text()
+    assert 'href="../index.html"' in (qa / "science/groups/index.html").read_text()
+    for category in ("science", "standard", "extractions", "calibrations"):
+        assert "Night overview" in (qa / category / "index.html").read_text()
+        assert f"{category}/index.html" in (qa / "index.html").read_text()
+
+
+def test_distinct_legacy_aliases_are_both_retained(archive):
+    qa = QAPaths.from_control(archive).root
+    src = qa / "extraction_late.a.png"
+    src.write_bytes(b"other image")
+    plan = plan_organization(archive)
+    assert plan.conflicts
+    assert not any(p.name.startswith("extraction_late") for p in plan.moves)
+    plan.apply()
+    assert (
+        src.read_bytes() == b"other image"
+        and (qa / "extraction_late.png").read_bytes() == b"existing QA"
+    )
+
+
+def test_fresh_merge_writer_uses_organized_paths(archive):
+    from shuck.merge import MergedSpectrum
+    from shuck.qa import write_merge_qa
+
+    paths = QAPaths.from_control(archive)
+    wave = np.linspace(1.1, 1.2, 30)
+    product = MergedSpectrum(wave, 2 * wave, wave, np.zeros(len(wave), dtype=int), (400,), ())
+    pair = write_merge_qa(product, paths.prefix("merge", "visit 2"))
+    assert all(p.is_file() and p.parent == paths.root / "diagnostics/merge" for p in pair)
+    assert paths.discover("merge", "visit 2") == pair
+    assert not (paths.root / "merge_visit 2.png").exists()

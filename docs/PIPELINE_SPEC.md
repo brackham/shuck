@@ -177,12 +177,43 @@ night as a unit to preserve the relative links.
 | Page under the configured QA directory | Contents |
 | --- | --- |
 | `index.html` | Science and standard groups, shared calibration sets, exclusions, background geometry and stage inventory |
+| `{science,standard,calibrations,extractions}/index.html` | Category listings with links to individual pages and the night overview |
 | `science/<comb_id>.html` | Observation, review notes, merged spectrum, correction, combined orders, extraction summary and dependencies |
 | `standard/<comb_id>.html` | Combined spectrum, stellar parameters and their sources, observer notes, gallery and associated science |
 | `extractions/<comb_id>.html` | Chronological exposure table, sortable measurements, linked full-resolution figures and per-exposure navigation |
 | `calibrations/<calib_id>.html` | Input files, flat, wavelength residuals, rectification and the groups using the set |
 | `assets/` | Local stylesheet and optional table sorting script |
-| `spectral-plots/` | Companion figures produced by an explicit plot refresh |
+| `diagnostics/{flat,wavecal,rectification}/` | Original PNG/JSON pairs by calibration set |
+| `diagnostics/extraction/<comb_id>/` | Original PNG/JSON pairs for individual raw exposures |
+| `diagnostics/{combination,telluric,merge}/` | Original spectral PNG/JSON pairs by combination group |
+| `diagnostics/<spectral stage>/refreshed/` | Companion PNGs drawn from saved spectra by an explicit plot refresh |
+
+The QA root has one report file, `index.html`. The category index for extractions also links
+to archived diagnostics outside the active galleries. A group named `index` keeps its filename
+at `<category>/groups/index.html` to leave the category entry point available.
+
+### Organizing an older night
+
+```bash
+shuck qa FILE.shuck --organize --dry-run
+shuck qa FILE.shuck --organize
+```
+
+The preview lists proposed moves and files needing review. Applying the migration organizes
+recognized flat files and earlier `spectral-plots/` companions, then regenerates the reports.
+The filenames retain the stage prefix. Extraction pairs use the full raw filename stem, including
+the beam suffix when present. Shuck uses recorded combination membership first, then an explicit
+control-plan assignment. With missing or ambiguous membership, identified exposure diagnostics
+go into `diagnostics/unassigned/extraction/`. Ambiguous filenames and unrelated files stay in
+place. The terminal identifies collisions. When distinct files compete for a destination, the
+source pair stays available for review and the command reports a conflict.
+
+Migration verifies matching bytes before releasing an old filename. Identical existing files
+can serve as destinations on a retry. Only QA path entries in `proc/shuck_pipeline_summary.json`
+are updated. Their membership, ordering, the recorded scientific provenance, and the summary's
+reduction timestamp are preserved. New and migrated QA path entries resolve relative to the
+summary's directory. Move the whole night to retain working links to the plan and run records.
+Plain `shuck qa FILE.shuck` reads organized and legacy locations without relocating files.
 
 ### Reading the measurements
 

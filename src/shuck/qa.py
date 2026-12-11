@@ -17,6 +17,7 @@ from shuck.combine import CombinedSpectrum
 from shuck.extraction.optimal import ExtractedExposure
 from shuck.merge import MergedSpectrum
 from shuck.qa_metadata import GroupObservation, Observation, order_median
+from shuck.qa_paths import writer_paths
 from shuck.telluric import TelluricCorrectedSpectrum, TelluricCorrection
 
 _matplotlib_cache = Path(tempfile.gettempdir()) / "shuck-matplotlib"
@@ -129,9 +130,7 @@ def write_flat_qa(product: NormalizedFlat, output_prefix: str | Path) -> tuple[P
     """
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = Path(f"{prefix}.png")
-    metrics_path = Path(f"{prefix}.json")
+    plot_path, metrics_path = writer_paths(prefix)
 
     finite_combined = product.combined_image[np.isfinite(product.combined_image)]
     lower, upper = np.percentile(finite_combined, [5, 99.5])
@@ -223,9 +222,7 @@ def write_wavecal_qa(product: WavelengthSolution, output_prefix: str | Path) -> 
     """Write SpeXTool-purpose-equivalent 1DXD residual QA and metrics."""
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = Path(f"{prefix}.png")
-    metrics_path = Path(f"{prefix}.json")
+    plot_path, metrics_path = writer_paths(prefix)
     lines = product.line_measurements
     orders = np.array([line.order for line in lines])
     pixels = np.array([line.fitted_position for line in lines])
@@ -300,9 +297,7 @@ def write_rectification_qa(
     """Write line-trace, distortion-fit, and rectified-arc QA."""
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = Path(f"{prefix}.png")
-    metrics_path = Path(f"{prefix}.json")
+    plot_path, metrics_path = writer_paths(prefix)
     x_mid = np.array([trace.x_mid for trace in product.traces])
     y_mid = np.array([trace.y_mid for trace in product.traces])
     slope = np.array([trace.slope for trace in product.traces])
@@ -469,9 +464,7 @@ def write_extraction_qa(
     """Write aperture, trace, and extracted-spectrum QA for one exposure."""
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = Path(f"{prefix}.png")
-    metrics_path = Path(f"{prefix}.json")
+    plot_path, metrics_path = writer_paths(prefix)
     orders = np.array([aperture.order for aperture in product.apertures])
     positions = np.array([aperture.position_arcsec for aperture in product.apertures])
     fwhm = np.array([aperture.fwhm_arcsec for aperture in product.apertures])
@@ -627,9 +620,7 @@ def write_combination_qa(
     """Write combined-order spectra, signal-to-noise, and scaling QA."""
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = Path(f"{prefix}.png")
-    metrics_path = Path(f"{prefix}.json")
+    plot_path, metrics_path = writer_paths(prefix)
     observation = observation or GroupObservation(
         plot_path.stem.removeprefix("combination_"),
         product.metadata.mode if product.metadata else "",
@@ -705,9 +696,7 @@ def write_telluric_qa(
     """Write correction-shape and corrected-order QA for ``xtellcor`` output."""
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = Path(f"{prefix}.png")
-    metrics_path = Path(f"{prefix}.json")
+    plot_path, metrics_path = writer_paths(prefix)
     difference = (
         None
         if corrected.science_airmass is None or corrected.standard_airmass is None
@@ -873,9 +862,7 @@ def write_merge_qa(
     """Write continuous-spectrum and overlap QA for ``mc_mergespec`` output."""
 
     prefix = Path(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_path = Path(f"{prefix}.png")
-    metrics_path = Path(f"{prefix}.json")
+    plot_path, metrics_path = writer_paths(prefix)
     metrics = draw_merge(product, plot_path, observation)
     metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
     return plot_path, metrics_path
