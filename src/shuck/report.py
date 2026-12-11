@@ -455,6 +455,31 @@ def _calibration(night, cal):
     page(night, path, f"{key} · {cal.mode}", "Shared calibration diagnostics", sections)
 
 
+def _observing_times(night, path):
+    """List recorded group members by UTC without inferring observing blocks."""
+    rows = []
+    for group in night.groups.values():
+        if not group.membership_known:
+            continue
+        timestamps = sorted(
+            f"{x.obs.date} {x.obs.utc}" for x in group.exposures if x.obs.date and x.obs.utc
+        )
+        if timestamps:
+            rows.append((timestamps[0], timestamps[-1], group.id, len(timestamps)))
+    if not rows:
+        return ""
+    return details(
+        "First and last exposure start by group (UTC)",
+        table(
+            ["Group", "First start", "Last start", "Timed members"],
+            [
+                (group_link(night, path, key), e(first), e(last), count)
+                for first, last, key, count in sorted(rows)
+            ],
+        ),
+    )
+
+
 def _overview(night):
     path = night.qa / "index.html"
     science = [g for g in night.groups.values() if g.role == FrameType.SCIENCE]
@@ -493,7 +518,7 @@ def _overview(night):
         ],
         rows,
     )
-    sections = [("Science products", science_table, "science")]
+    sections = [("Science products", science_table + _observing_times(night, path), "science")]
     standard_table = table(
         [
             "Standard group",

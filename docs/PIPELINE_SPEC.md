@@ -187,7 +187,9 @@ night as a unit to preserve the relative links.
 ### Reading the measurements
 
 - Group identity and per-file calibration assignments come from the control plan. Separate
-  combination IDs retain separate visits. Setup owns classification and observing sequences.
+  combination IDs retain separate visits. Expand the UTC table on the night overview for the
+  first and last recorded exposure start in each group. Setup owns classification and observing
+  sequences.
 - Exposure totals use the raw filenames in merged or combined FITS history, with combination QA
   input lists available for older products. The report sums `ITIME × CO_ADDS` over these files.
   A missing integration for any member makes the total unavailable. Planned-only and ignored

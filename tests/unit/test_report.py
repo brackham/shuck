@@ -154,6 +154,8 @@ def test_portable_report_cli_integrity_and_idempotence(archive, monkeypatch, cap
         doc.feed(p.read_text())
         pages[p] = doc
     assert len(pages) == 8
+    index = (qa / "index.html").read_text()
+    assert "2026-04-27 04:00:00" in index and "2026-04-27 04:30:00" in index
     for path, doc in pages.items():
         for ref in doc.refs:
             link = urlsplit(ref)
