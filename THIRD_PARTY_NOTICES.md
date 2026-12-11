@@ -40,6 +40,13 @@ model as a Kurucz Vega spectrum at resolving power 500,000, scaled to the observ
 file. The file is preserved with its upstream scientific provenance and is not represented as
 MIT-licensed material.
 
+## Atmospheric selection for scientific QA
+
+The two-mode high-transmission window table derives from the Spextool 5.0.3
+`atran60000.fits` reference. Its source, wavelength convention, threshold, derivation and
+checksums are recorded in the bundled asset README. ATRAN is described by Lord (1992),
+NASA Technical Memorandum 103957. The same Spextool material attribution applies.
+
 ## Material not copied
 
 The upstream Spextool tree also contains convenience copies of external IDL libraries, including

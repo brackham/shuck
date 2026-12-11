@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
+from astropy import units as u
 from astropy.io import fits
 from PIL import Image
 
@@ -17,7 +18,7 @@ from shuck.qa import draw_combination, draw_merge, draw_telluric
 
 
 @dataclass
-class _Order:
+class SavedOrder:
     order: int
     wavelength_micron: np.ndarray
     flux: np.ndarray
@@ -25,13 +26,27 @@ class _Order:
     mask: np.ndarray
 
 
-def _vectors(hdu):
-    return tuple(hdu.data[key] for key in ("WAVELENGTH", "FLUX", "UNCERTAINTY", "MASK"))
+def spectral_vectors(hdu, *, flux_unit=None):
+    """Read native Shuck table vectors, converting declared units when requested."""
+    w, f, error, mask = (hdu.data[key] for key in ("WAVELENGTH", "FLUX", "UNCERTAINTY", "MASK"))
+    if flux_unit is not None:
+
+        def convert(values, name, expected):
+            unit = hdu.columns[name].unit
+            if unit and unit != expected:
+                return values * u.Unit(unit).to(u.Unit(expected))
+            return values
+
+        w = convert(w, "WAVELENGTH", "um")
+        f = convert(f, "FLUX", flux_unit)
+        error = convert(error, "UNCERTAINTY", flux_unit)
+    return w, f, error, mask
 
 
-def _orders(hdus, prefix="ORDER"):
+def read_orders(hdus, prefix="ORDER", *, flux_unit=None):
+    """Read the saved Shuck order extensions in FITS order."""
     return [
-        _Order(int(h.name[len(prefix) :]), *_vectors(h))
+        SavedOrder(int(h.name[len(prefix) :]), *spectral_vectors(h, flux_unit=flux_unit))
         for h in hdus[1:]
         if h.name.startswith(prefix)
     ]
@@ -59,10 +74,10 @@ def _redraw(sources, stage, group, diagnostic, output, signature, standard):
                 if any(names and names != standard_inputs for names in histories):
                     raise ValueError("standard input lists differ across saved products")
                 draw_telluric(
-                    _orders(hdus),
-                    _orders(corr),
-                    _orders(std),
-                    _orders(corr, "VEGA"),
+                    read_orders(hdus),
+                    read_orders(corr),
+                    read_orders(std),
+                    read_orders(corr, "VEGA"),
                     output,
                     target=group.obs.target,
                     mode=group.obs.mode,
@@ -72,7 +87,7 @@ def _redraw(sources, stage, group, diagnostic, output, signature, standard):
                     png_metadata=metadata,
                 )
         elif stage == "combination":
-            orders = _orders(hdus)
+            orders = read_orders(hdus)
             if not orders:
                 raise ValueError("no combined order tables")
             draw_combination(
@@ -85,7 +100,7 @@ def _redraw(sources, stage, group, diagnostic, output, signature, standard):
         else:
             overlaps = diagnostic.metrics.get("overlap_ranges_micron") or ()
             orders = tuple(int(v) for v in hdus[0].header.get("ORDERS", "").split(",") if v)
-            product = MergedSpectrum(*_vectors(hdus["SPECTRUM"]), orders, tuple(overlaps))
+            product = MergedSpectrum(*spectral_vectors(hdus["SPECTRUM"]), orders, tuple(overlaps))
             draw_merge(product, output, group.obs, png_metadata=metadata)
 
 

@@ -419,3 +419,76 @@ def test_fresh_merge_writer_uses_organized_paths(archive):
     assert all(p.is_file() and p.parent == paths.root / "diagnostics/merge" for p in pair)
     assert paths.discover("merge", "visit 2") == pair
     assert not (paths.root / "merge_visit 2.png").exists()
+
+
+def test_scientific_companions_from_legacy_products(archive):
+    """Exercise generation, offline navigation, FITS immutability and stale-cache handling."""
+    root = archive.source_path.parent
+    proc, qa = root / "proc", root / "qa"
+    # No telluric multiplier or merged FITS required for clean-order comparisons.
+    path = proc / "visit 1.corrected.fits"
+    primary = fits.PrimaryHDU()
+    primary.header.update(SCIGRP="visit 1", STDGRP="std", AMDIFF=0.25)
+    hdus = [primary]
+    for i in range(12):
+        w = 2.23 + 0.003 * i + np.linspace(0, 0.004, 210)
+        flux = 1e-13 * (1 + 0.09 * np.cos(2 * np.pi * np.arange(len(w)) / len(w)))
+        hdus.append(
+            fits.BinTableHDU.from_columns(
+                [
+                    fits.Column(name=k, format=form, array=v)
+                    for k, form, v in (
+                        ("WAVELENGTH", "D", w),
+                        ("FLUX", "D", flux),
+                        ("UNCERTAINTY", "D", flux / 100),
+                        ("MASK", "I", np.zeros_like(w)),
+                    )
+                ],
+                name=f"ORDER{224 + i}",
+            )
+        )
+    fits.HDUList(hdus).writeto(path)
+    combined = proc / "visit 1.combined.fits"
+    with fits.open(combined, mode="append") as hdus_combined:
+        hdus_combined.append(hdus[1].copy())
+    input_hashes = hashes(root.rglob("*.fits"))
+    generate_report(archive, refresh_plots=True)
+    pages = {}
+    for p in qa.rglob("*.html"):
+        parser = Links()
+        parser.feed(p.read_text())
+        pages[p] = parser
+    for p, doc in pages.items():
+        for ref in doc.refs:
+            u = urlsplit(ref)
+            assert not u.scheme and not u.netloc and not ref.startswith("/")
+            dest = (p.parent / unquote(u.path)).resolve() if u.path else p
+            assert dest.is_file()
+            if u.fragment:
+                assert unquote(u.fragment) in pages[dest].anchors
+    product = qa / "science/visit 1.html"
+    content = product.read_text()
+    assert content.index('id="merged"') < content.index('id="absolute"')
+    assert "Coherent order modulation" in content and "Experimental" in content
+    assert "Coherent order modulation" in (qa / "index.html").read_text()
+    assert 'href="#extractions"' in content
+    assert "exposures_std.png" in (qa / "standard/std.html").read_text()
+    companion = qa / "diagnostics/telluric/continuum_visit 1.json"
+    record = json.loads(companion.read_text())
+    assert (
+        record["provenance"]["inputs"]["../proc/visit 1.corrected.fits"]["bytes"]
+        == path.stat().st_size
+    )
+    assert record["provenance"]["settings"]["transmission_gt"] == 0.90
+    assert len(record["provenance"]["transmission_windows_sha256"]) == 64
+    assert record["flags"][0]["value"] == record["contrast_pct"]
+    assert hashes(input_hashes) == input_hashes
+    before = hashes(qa.rglob("*.*"))
+    generate_report(archive)
+    assert hashes(before) == before
+    # A changed FITS timestamp invalidates the sidecar even with the same file size.
+    path.touch()
+    generate_report(archive)
+    assert "continuum_visit%201.png" not in product.read_text()
+    assert "inputs or metric version changed" in product.read_text()
+    assert hashes(input_hashes) == input_hashes

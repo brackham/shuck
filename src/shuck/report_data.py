@@ -17,6 +17,21 @@ from shuck.qa_metadata import GroupObservation, Observation, integration, number
 from shuck.qa_paths import QAPaths, basename
 
 
+def model_assets(header):
+    """Recover the correction's recorded resource names across wrapped FITS HISTORY cards."""
+    assets = {}
+    active = None
+    for line in header.get("HISTORY", []):
+        if line.startswith(("VEGA_MODEL ", "IP_COEFFICIENTS ")):
+            active, value = line.split(" ", 1)
+            assets[active] = value
+        elif active and not line.startswith("STANDARD "):
+            assets[active] += line
+        else:
+            active = None
+    return {k: Path(v).name for k, v in assets.items()}
+
+
 def _json(path, issues):
     if path.is_file():
         try:
@@ -65,6 +80,8 @@ class Exposure:
     displacement: float | None
     failed: float | None
     scale: float | None
+    ra: str | None
+    dec: str | None
 
     def metric(self, key):
         return order_median(self.diagnostic.metrics.get(key) or {})
@@ -87,6 +104,7 @@ class Group:
     stellar: fits.Header
     issues: list[str]
     difference: float | None
+    scientific: dict[str, Diagnostic] = field(default_factory=dict)
 
     @property
     def combined_snr(self):
@@ -182,9 +200,11 @@ def _exposure(night, raw_dir, log, name, scale, group):
         diag,
         method or "Unavailable",
         geometry,
-        order_median(shifts),
+        order_median(shifts) if geometry == "Measured" else None,
         failed,
         number(scale),
+        extracted.get("RA") or raw.get("TCS_RA"),
+        extracted.get("DEC") or raw.get("TCS_DEC"),
     )
 
 
