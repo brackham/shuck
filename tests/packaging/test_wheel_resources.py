@@ -35,6 +35,7 @@ def test_wheel_contains_resources_and_installed_locator_finds_them(tmp_path: Pat
         {
             "shuck/data/spextool/README.md",
             "shuck/data/spextool/SHA256SUMS",
+            "shuck/data/spextool/data/qa_transmission_windows.dat",
         }
     )
     with ZipFile(wheel) as archive:

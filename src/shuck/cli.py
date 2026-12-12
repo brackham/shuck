@@ -66,7 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     qa.add_argument(
         "--refresh-plots",
         action="store_true",
-        help="Also redraw combined, telluric and merged figures from saved FITS spectra.",
+        help="Calculate scientific diagnostics and refresh spectral figures from saved products.",
     )
 
     for stage in STAGES:
@@ -199,12 +199,12 @@ def shuckit_main(argv: Sequence[str] | None = None) -> int:
         print(f"shuck: error: {exception}", file=sys.stderr)
         return 2
     print(f"Wrote pipeline summary {result.summary_file}")
-    return _report(control)
+    return _report(control, new_reduction=True)
 
 
-def _report(control, *, refresh_plots=False):
+def _report(control, *, refresh_plots=False, new_reduction=False):
     try:
-        path = generate_report(control, refresh_plots=refresh_plots)
+        path = generate_report(control, refresh_plots=refresh_plots, new_reduction=new_reduction)
     except Exception as exc:
         print(
             f"shuck: HTML report failed: {exc}. Check the QA directory and retry "

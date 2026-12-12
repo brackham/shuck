@@ -55,9 +55,11 @@ shuck merge night.shuck
 ### Inspect a reduced night
 
 Open `qa/index.html` in a browser. The terminal prints its path when `shuckit` finishes.
-Start with the science table. Select a target for its merged spectrum, telluric correction
-and combination, or select its standard to inspect the adopted stellar parameters. Each
-group links to a sortable exposure gallery. Calibration sets have shared diagnostic pages.
+Start with **Scientific concerns** when present. Follow the group link for the measured
+value, decision rule and figure. Science pages lead with the merged spectrum and show
+the absolute-flux orders, their continuum residuals and the adopted standard. Open
+**Extraction quality** on a science or standard page to compare exposures by UTC or
+jump to an individual extraction. Calibration sets have shared diagnostic pages.
 
 To build the report for an existing or partially reduced night, run
 
@@ -65,9 +67,15 @@ To build the report for an existing or partially reduced night, run
 shuck qa /path/to/night/night.shuck
 ```
 
-Add `--refresh-plots` to redraw combined, telluric and merged figures from saved FITS spectra
-with observational headings. Both commands preserve the raw data, scientific FITS files and
-original diagnostics. The report opens offline and travels with the night directory.
+To calculate the scientific diagnostics for an existing night, use
+
+```bash
+shuck qa /path/to/night/night.shuck --refresh-plots
+```
+
+This reads saved spectra and refreshes the figures and measurement sidecars under
+`qa/diagnostics/`. Plain report regeneration reuses current diagnostics. Both commands
+preserve the raw data and scientific FITS products. The reports open offline.
 [Report contents, metric definitions and legacy products](docs/PIPELINE_SPEC.md#night-qa-report)
 
 New reductions put the PNG and JSON pairs under `qa/diagnostics/`. To browse by category

@@ -186,6 +186,10 @@ night as a unit to preserve the relative links.
 | `diagnostics/{flat,wavecal,rectification}/` | Original PNG/JSON pairs by calibration set |
 | `diagnostics/extraction/<comb_id>/` | Original PNG/JSON pairs for individual raw exposures |
 | `diagnostics/{combination,telluric,merge}/` | Original spectral PNG/JSON pairs by combination group |
+| `diagnostics/combination/exposures_<group>.{png,json}` | Exposure measurements versus UTC for science and standards |
+| `diagnostics/merge/absolute_<group>.{png,json}` | Corrected orders and merge on the physical flux scale, paired overlaps |
+| `diagnostics/telluric/continuum_<group>.{png,json}` | Broad continuum estimates, folded residuals and per-order contrast |
+| `diagnostics/telluric/assessment_<group>.json` | Telluric observational context and advisory decisions |
 | `diagnostics/<spectral stage>/refreshed/` | Companion PNGs drawn from saved spectra by an explicit plot refresh |
 
 The QA root has one report file, `index.html`. The category index for extractions also links
@@ -237,8 +241,7 @@ Plain `shuck qa FILE.shuck` reads organized and legacy locations without relocat
 - Background statistics distinguish measured on-slit geometry, reference-window fallback and
   fixed Spextool geometry. A legacy extracted FITS file lacking `BGMETHOD` uses the existing
   Spextool compatibility convention. Airmass warnings retain the pipeline criterion
-  `abs(standard − science) > 0.1`. A low standard S/N is visible as a measurement. Phase 1
-  introduces no new rejection thresholds.
+  `abs(standard − science) > 0.1`. The scientific assessment also reports the formal noise contribution of the standard.
 - Adopted stellar values are labeled by source. Comments from the night override file can carry
   catalog identifications, spectral types and provisional values, including an assumed velocity.
   The Vega model describes the correction procedure. Confirm the star's classification with the
@@ -268,3 +271,106 @@ failure leaves the scientific outputs available for a later `shuck qa FILE.shuck
 Other iSHELL modes, A-B source extraction, extended sources, multiple apertures, thermal-mode sky
 wavecals, adaptive extraction parameters, xcombspec shifting/pruning/shape correction, xtellcor
 residual shift fitting, xcleanspec, and GUI interaction.
+
+### Scientific quality assessment
+
+`shuckit` generates these diagnostics after the numerical stages. For an archive, run
+`shuck qa FILE.shuck --refresh-plots`. The night overview links to concerns on group
+pages. Each concern gives the affected spectrum or exposure, units, value, rule,
+interpretation and diagnostic link. Exposure concerns also link to the gallery entry.
+A dash denotes an unavailable measurement. The diagnostics support observer review.
+They never change a spectrum, its weights, or its membership.
+
+**Exposure measurements.** Each point uses the recorded UTC start, including the
+date. Missing times omit a point from the figure and remain explicit in the JSON.
+Extracted S/N is the median of per-order medians of flux divided by its formal error.
+Use zero mask, finite wavelength, flux and uncertainty, and positive uncertainty.
+The invalid percentage counts the complement across all saved order samples.
+Background is the median of the per-order median sky at the trace (DN/s). FWHM,
+aperture position and trace RMS are equal-order medians in arcseconds. Group profile
+and trace fits can give identical values for several exposures. Slit displacement
+uses the measured midpoint of the two edges relative to the nominal slit midpoint.
+Marker shape distinguishes measured, fallback, fixed-window and unknown geometry.
+Only measured geometry supplies a displacement. The combination scale is the
+actual multiplicative factor used by the reduction. Legacy extraction QA can
+supply saved order summaries where FITS columns are missing. The gallery retains
+its original failed-column definition based on nonfinite flux.
+
+**Absolute flux and overlaps.** The full panel shows the valid corrected orders and
+the saved merged spectrum in erg s⁻¹ cm⁻² Å⁻¹ versus vacuum wavelength in µm.
+The middle panel expands the overlap with the largest absolute median mismatch. Its
+bands give the formal single-sample errors. Display limits use robust flux percentiles.
+The measurements apply a fixed high-transmission selection derived from Spextool's
+R=60,000 ATRAN atlas, linearly interpolated transmission >0.90. It is a wavelength
+selection for this diagnostic. It does not estimate the night's transmission.
+
+For each consecutive pair, sample the higher-numbered order on the native wavelength
+grid of the lower-numbered order. Linear interpolation requires two valid, selected
+adjacent native samples (one for an exact match). Exclude extrapolation, nonmonotonic
+grids, missing brackets and steps larger than twice the median sampling. For weights
+(1-t,t), the interpolated variance is ((1-t)^2 σ_1^2 + t^2 σ_2^2). Require at
+least eight comparison samples, median S/N ≥3 on each side, and at least eight
+positive interpolated denominators. The signed mismatch is the median of
+`100 × (lower-order flux / interpolated higher-order flux − 1)`. The spectrum
+summary takes the median absolute pair mismatch. Each sample and each pair have
+equal weight at their respective stages to limit the influence of line cores,
+throughput and unusually small formal errors. The JSON gives counts, geometric
+ranges and the typical first-order propagated ratio error per pixel. Neighboring
+resampled points and shared calibrations can be correlated. A cross below the
+measured points indicates an unavailable pair.
+
+**Order-scale modulation.** Divide the native array of each corrected order into 20
+near-equal contiguous pixel bins, independently for unequal-length orders. Within
+each bin use the same validity and atmospheric selection. Require four samples and
+median signed S/N ≥3 before taking the median flux. An order with at least ten
+populated bins supplies a continuum anchor, the median bin flux at the order's
+median wavelength. Estimate a local slope from a finite difference of log anchors
+versus wavelength, centered internally and one-sided at the ends. Divide by the
+exponential slope within the order, then by the median detrended bin. This removes
+one gray level per order and approximates the broad spectral slope. Gray flux
+offsets remain visible in the absolute-flux comparison.
+
+The median normalized profile across orders is the stack. Each phase bin needs
+three orders and at least half the anchored orders. The figure shows individual
+profiles, the median and the 16th–84th percentile dispersion. **Contrast** is
+`100 × (mean central level / mean edge level − 1)`, with the central 20% and
+the equally weighted blue and red outer 20% means. Each of these three regions
+requires at least two measured bins. **Span** is 100 times the maximum minus
+minimum normalized stack level and requires all 20 bins. **Coherence** is the
+fraction of measurable per-order contrasts with the stack sign. The signed contrast
+identifies depressed or enhanced order centers. Broad features, residual atmospheric
+lines and heavily masked orders can still affect the estimate. No stellar spectrum
+enters the continuum calculation.
+
+**Telluric suitability.** The science page gives combined science, combined
+standard and corrected S/N using the same valid-pixel, equal-order statistic,
+with legacy QA fallback for combined spectra. The signed airmass difference is
+standard minus science. The time separation uses mean exposure starts in UTC.
+The angular separation uses the recorded telescope pointings, requiring parseable
+sexagesimal coordinates for every member and consistency to within one arcminute
+of the first pointing on each side. The result describes the two directions on
+sky. The standard page gives adopted B, V, RV, slit width, IP coefficients, Vega
+shift and model resource provenance where recorded. Human-entered spectral types
+and provisional parameters can appear in the linked observer notes. Formal S/N
+excludes systematic errors in the stellar model or transmission.
+
+| Review indication | Decision and scientific basis |
+| --- | --- |
+| Low extracted S/N | Below one third of the median of at least three other exposures at the same integration in that group. This selects a large relative loss under comparable exposure settings. |
+| Extreme combination scale | Factor outside [⅓, 3]. The scaling order required a greater than threefold adjustment in either direction. Inspect source acquisition and throughput. |
+| Low standard S/N | Combined standard S/N <20. A multiplicative correction then carries a typical formal noise contribution of at least about 5% per sample. |
+| Airmass difference | Absolute difference >0.1, the existing pipeline review criterion for unequal atmospheric columns. Elapsed time and angular distance provide context. |
+| Coherent modulation (experimental) | Absolute contrast ≥5%, at least eight measured orders, and at least 80% with the stack sign. This targets repeated multi-percent curvature while limiting triggers from isolated bands or weak/noisy orders. |
+
+Span, overlap disagreement and residual telluric correlations have no calibrated
+general-purpose warning threshold. Span and mismatch are displayed as measurements.
+The validation found that standard noise and stellar lines confound residual
+atmospheric correlations.
+[Validation and limitations](VALIDATION_PLAN.md#scientific-qa-validation)
+
+The JSON records the estimator version, definitions, settings, group context, input
+paths relative to QA, file sizes, nanosecond modification times and the transmission
+mask digest where applicable. Scientific PNGs and their sidecars share an input
+signature. Plain `shuck qa` only selects matching pairs. Rerun with
+`--refresh-plots` after changing the plan or saved inputs. These signatures
+detect ordinary file changes and do not authenticate file contents.

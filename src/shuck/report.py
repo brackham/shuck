@@ -13,8 +13,9 @@ from urllib.parse import quote
 from shuck.control import FrameType
 from shuck.qa_metadata import fmt, order_median
 from shuck.qa_paths import CATEGORIES
-from shuck.report_data import background_counts, collect
+from shuck.report_data import background_counts, collect, model_assets
 from shuck.report_plots import select_spectral_plots
+from shuck.report_science import select_scientific_diagnostics
 
 
 def e(value):
@@ -254,6 +255,52 @@ def _observer_notes(path, target):
     return general, []
 
 
+def _flags(group):
+    for kind, diag in group.scientific.items():
+        for item in diag.metrics.get("flags", []):
+            yield kind, item
+
+
+def _concerns(night, group, path):
+    rows = []
+    members = {x.name: i for i, x in enumerate(group.exposures, 1)}
+    for kind, item in _flags(group):
+        anchor = {"exposures": "extractions", "assessment": "telluric"}.get(kind, kind)
+        if kind == "exposures" and item["subject"] == group.id:
+            anchor = "combination"
+        subject = item["subject"]
+        target = e(subject)
+        if subject in members:
+            href = url(path, gallery_path(night, group))
+            target = f'<a href="{href}#exp-{members[subject]}">{e(subject)}</a>'
+        rows.append(
+            (
+                e(item["level"]),
+                target,
+                f'<a href="#{anchor}">{e(item["metric"])}</a>',
+                fmt(item["value"], 3) + " " + e(item["unit"]),
+                e(item["rule"]),
+                e(item["interpretation"]),
+            )
+        )
+    return (
+        table(
+            ["Status", "Affected product", "Measurement", "Value", "Review rule", "Interpretation"],
+            rows,
+        )
+        if rows
+        else ""
+    )
+
+
+def _review_notes(group):
+    return [
+        m
+        for m in group.issues
+        if not ("assessment" in group.scientific and m.startswith("Δairmass"))
+    ]
+
+
 def _group_page(night, group):
     path = group_path(night, group)
     g, obs = group, group.obs
@@ -273,7 +320,10 @@ def _group_page(night, group):
     )
     info += link(path, gallery_path(night, g), "Individual extraction gallery")
     sections = [("Observation", info, "observation")]
-    warnings = list(g.issues)
+    warnings = _review_notes(g)
+    concerns = _concerns(night, g, path)
+    if concerns:
+        sections.append(("Scientific concerns", concerns, "concerns"))
     if g.planned_only:
         warnings.append(f"{len(g.planned_only)} planned exposures are absent from the product.")
     if warnings:
@@ -286,19 +336,67 @@ def _group_page(night, group):
                 "merged",
             )
         )
+        for kind, title in (
+            ("absolute", "Absolute-flux order comparison"),
+            ("continuum", "Order-scale continuum modulation"),
+        ):
+            if kind not in g.scientific:
+                continue
+            diag = g.scientific[kind]
+            m = diag.metrics
+            if kind == "absolute":
+                items = [
+                    ("Median absolute overlap difference (%)", fmt(m["disagreement_pct"], 2)),
+                    ("Measured adjacent pairs", f"{m['measured_pairs']} / {len(m['pairs'])}"),
+                ]
+            else:
+                items = [
+                    ("Signed center-to-edge contrast (%)", fmt(m["contrast_pct"], 2)),
+                    ("Peak-to-trough span (%)", fmt(m["span_pct"], 2)),
+                    ("Orders with measurable contrast", m["measured_orders"]),
+                    ("Fraction with stack sign", fmt(m["same_sign_fraction"], 2)),
+                ]
+            note = (
+                "Informational measurement. A dash indicates insufficient coverage."
+                if kind == "absolute"
+                else "Experimental measurement. The band shows dispersion across orders."
+            )
+            sections.append(
+                (
+                    title,
+                    meta(items) + f'<p class="muted">{note}</p>' + figure(path, diag, title),
+                    kind,
+                )
+            )
         tell = g.diagnostics["telluric"]
         standard = night.groups.get(g.standard)
         body = "<p>Standard " + group_link(night, path, g.standard) + "</p>"
+        diag = g.scientific.get("assessment")
+        m = diag.metrics if diag else {}
+        star = standard.stellar if standard else {}
         body += meta(
             [
-                ("Standard combined S/N", fmt(standard.combined_snr if standard else None)),
-                ("Δairmass (standard − science)", fmt(g.difference, 3)),
+                ("Science combined S/N", fmt(m.get("science_snr", g.combined_snr))),
+                (
+                    "Standard combined S/N",
+                    fmt(m.get("standard_snr", standard.combined_snr if standard else None)),
+                ),
+                ("Corrected S/N", fmt(m.get("corrected_snr"))),
+                ("Δairmass (standard − science)", fmt(m.get("delta_airmass", g.difference), 3)),
+                ("Mean start separation (min)", fmt(m.get("separation_min"))),
+                ("Pointing separation (deg)", fmt(m.get("separation_deg"), 2)),
+                ("Standard spectral type (FITS)", star.get("SPTYPE") or star.get("SPECTYPE")),
                 (
                     "Applied Vega shift (km/s)",
-                    fmt(tell.metrics.get("applied_velocity_shift_kms"), 3),
+                    fmt(star.get("VEGASHFT", tell.metrics.get("applied_velocity_shift_kms")), 3),
                 ),
             ]
         )
+        if standard:
+            href = url(path, group_path(night, standard))
+            body += f'<p><a href="{href}#star">Stellar parameters and observer notes</a></p>'
+        if diag:
+            body += link(path, diag.json, "Telluric quality measurements (JSON)")
         sections.append(
             (
                 "Telluric correction",
@@ -334,6 +432,14 @@ def _group_page(night, group):
         body += meta(
             [
                 ("Model", "Vega (A0V/IP)"),
+                ("Vega resource (FITS history)", model_assets(g.stellar).get("VEGA_MODEL")),
+                ("IP resource (FITS history)", model_assets(g.stellar).get("IP_COEFFICIENTS")),
+                ("Slit width (″, correction FITS)", g.stellar.get("SLTW_ARC")),
+                (
+                    "IP coefficients (correction FITS)",
+                    ", ".join(fmt(g.stellar.get(f"IPCOEF{i}"), 4) for i in range(3)),
+                ),
+                ("Applied Vega shift (km/s, correction FITS)", fmt(g.stellar.get("VEGASHFT"), 3)),
                 ("Spectral type (FITS)", g.stellar.get("SPTYPE") or g.stellar.get("SPECTYPE")),
             ]
         )
@@ -358,16 +464,24 @@ def _group_page(night, group):
         )
     )
     body = "<p>" + link(path, gallery_path(night, g), "Open individual extraction gallery") + "</p>"
+    exposures_diag = g.scientific.get("exposures")
+    if exposures_diag:
+        measured = exposures_diag.metrics["exposures"]
+        median_snr = order_median(row["snr"] for row in measured)
+        median_fwhm = order_median(row["fwhm"] for row in measured)
+    else:
+        median_snr = order_median(x.metric("median_signal_to_noise") for x in g.exposures)
+        median_fwhm = order_median(x.metric("aperture_fwhm_arcsec") for x in g.exposures)
     body += meta(
         [
             ("Background / geometry", _counts(background_counts(g.exposures))),
             (
                 "Median exposure S/N",
-                fmt(order_median(x.metric("median_signal_to_noise") for x in g.exposures)),
+                fmt(median_snr),
             ),
             (
                 "Median FWHM (″)",
-                fmt(order_median(x.metric("aperture_fwhm_arcsec") for x in g.exposures), 3),
+                fmt(median_fwhm, 3),
             ),
         ]
     )
@@ -375,6 +489,17 @@ def _group_page(night, group):
         body += details(
             "Planned exposures absent from the product",
             "<pre>" + e("\n".join(g.planned_only)) + "</pre>",
+        )
+    if "exposures" in g.scientific:
+        body += figure(path, g.scientific["exposures"], "Exposure quality versus UTC")
+        body += (
+            '<p class="muted">FWHM, aperture and trace RMS can repeat when exposures '
+            "share a fitted group profile and trace. Blank measurements are unavailable.</p>"
+        )
+    else:
+        body += (
+            '<p class="muted">Generate scientific diagnostics with '
+            "<code>shuck qa FILE.shuck --refresh-plots</code>.</p>"
         )
     sections.append(("Extraction quality", body, "extractions"))
     body = (
@@ -399,6 +524,16 @@ def _group_page(night, group):
                         path,
                         sci.diagnostics["telluric"].display_png,
                         "Observed standard and modified Vega",
+                    )
+                assessment = sci.scientific.get("assessment")
+                if assessment:
+                    m = assessment.metrics
+                    href = url(path, group_path(night, sci))
+                    body += f' · <a href="{href}#telluric">Telluric assessment</a>'
+                    body += (
+                        f" · Standard S/N {fmt(m.get('standard_snr'))}"
+                        f" · Δairmass {fmt(m.get('delta_airmass'), 3)}"
+                        f" · Separation {fmt(m.get('separation_min'))} min"
                     )
                 body += "</p>"
     sections.append(("Associated products", body, "associations"))
@@ -523,7 +658,7 @@ def _overview(night):
                 fmt(obs.airmass, 3),
                 fmt(g.merged_snr),
                 group_link(night, path, g.standard),
-                "<br>".join(e(m) for m in g.issues) or "—",
+                "<br>".join(e(m) for m in _review_notes(g)) or "—",
             )
         )
     science_table = table(
@@ -541,6 +676,32 @@ def _overview(night):
         rows,
     )
     sections = [("Science products", science_table + _observing_times(night, path), "science")]
+    concerns = []
+    for g in night.groups.values():
+        # The affected science entries already identify noise from their adopted standard.
+        used_standard = any(s.standard == g.id and "assessment" in s.scientific for s in science)
+        counts = Counter(
+            f["metric"]
+            for _, f in _flags(g)
+            if not (used_standard and f["metric"] == "Low standard S/N")
+        )
+        if counts:
+            href = url(path, group_path(night, g))
+            concerns.append(
+                (
+                    f'<a href="{href}#concerns">{e(g.id)}</a>',
+                    " · ".join(e(k) + (f" ({n})" if n > 1 else "") for k, n in counts.items()),
+                )
+            )
+    if concerns:
+        sections.insert(
+            0,
+            (
+                "Scientific concerns",
+                table(["Group", "Measurements for review"], concerns),
+                "concerns",
+            ),
+        )
     standard_table = table(
         [
             "Standard group",
@@ -562,7 +723,7 @@ def _overview(night):
                 fmt(g.combined_snr),
                 ", ".join(group_link(night, path, s.id) for s in science if s.standard == g.id)
                 or "—",
-                "<br>".join(e(m) for m in g.issues) or "—",
+                "<br>".join(e(m) for m in _review_notes(g)) or "—",
             )
             for g in standards
         ],
@@ -730,11 +891,12 @@ def _category_indexes(night):
         page(night, path, title, night.source.stem, sections)
 
 
-def generate_report(control, *, refresh_plots=False) -> Path:
+def generate_report(control, *, refresh_plots=False, new_reduction=False) -> Path:
     """Write local HTML from an existing plan, FITS headers and QA sidecars."""
     night = collect(control)
 
     select_spectral_plots(night, refresh=refresh_plots)
+    select_scientific_diagnostics(night, refresh=refresh_plots or new_reduction)
     for filename in ("report.css", "sort.js"):
         source = Path(__file__).with_name("report_assets") / filename
         _write(night.paths.asset(filename), source.read_bytes())
