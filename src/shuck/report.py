@@ -7,15 +7,15 @@ import tomllib
 from collections import Counter
 from html import escape
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
 from shuck.control import FrameType
 from shuck.qa_metadata import fmt, order_median
-from shuck.qa_paths import CATEGORIES
+from shuck.qa_paths import CATEGORIES, write_report_file
 from shuck.report_data import background_counts, collect, model_assets
 from shuck.report_plots import select_spectral_plots
 from shuck.report_science import select_scientific_diagnostics
+from shuck.report_viewers import select_viewers
 
 
 def e(value):
@@ -65,20 +65,6 @@ def section(title, body, anchor):
     return f'<section id="{anchor}"><h2>{e(title)}</h2>{body}</section>'
 
 
-def _write(path, data):
-    if path.resolve() != path:
-        raise ValueError(f"Report destination follows a symlink: {path}")
-    if path.suffix == ".html" and path.is_file():
-        with path.open("rb") as stream:
-            if b" | Shuck QA</title>" not in stream.read(8192):
-                raise ValueError(f"Report destination contains a different document: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=path.parent) as tmp:
-        staged = Path(tmp) / path.name
-        staged.write_bytes(data)
-        staged.replace(path)
-
-
 def page(night, path, title, subtitle, sections, parent=None):
     index = night.paths.report()
     nav = link(path, index, "Night overview") if path != index else "Night overview"
@@ -96,6 +82,7 @@ def page(night, path, title, subtitle, sections, parent=None):
     jumps = " ".join(f'<a href="#{anchor}">{e(name)}</a>' for name, _, anchor in sections)
     body = "".join(section(*s) for s in sections)
     css, js = [url(path, night.paths.asset(n)) for n in ("report.css", "sort.js")]
+    viewer = _viewer_script(night, path) if "data-spectrum=" in body else ""
     status = ""
     if night.currency:
         status = f'<p class="status">{e(night.currency)}</p>'
@@ -103,12 +90,12 @@ def page(night, path, title, subtitle, sections, parent=None):
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{e(title)} | Shuck QA</title><link rel="stylesheet" href="{css}">
-<script defer src="{js}"></script></head>
+<script defer src="{js}"></script>{viewer}</head>
 <body><header><nav aria-label="Breadcrumb"><strong>Shuck QA</strong>{nav}</nav></header>
 <main><h1>{e(title)}</h1><p class="subtitle">{e(subtitle)}</p>
 <nav class="jump" aria-label="On this page">{jumps}</nav>{status}{body}</main></body></html>
 """
-    _write(path, html.encode())
+    write_report_file(path, html.encode())
 
 
 def group_path(night, group):
@@ -128,6 +115,12 @@ def group_link(night, page, key):
     return link(page, group_path(night, group), key) if group else e(key)
 
 
+def _viewer_script(night, path):
+    src = url(path, night.paths.asset("viewer.js"))
+    bundle = url(path, night.paths.asset("plotly.min.js"))
+    return f'<script defer src="{src}" data-plotly="{bundle}"></script>'
+
+
 def figure(page, diagnostic, title):
     d = diagnostic
     caption = []
@@ -141,9 +134,22 @@ def figure(page, diagnostic, title):
             caption.append(link(page, d.png, "Original PNG"))
     else:
         picture = "<p>Figure unavailable.</p>"
+    attrs = ""
+    if d.full_png:
+        caption.append(link(page, d.full_png, "Full-range PNG"))
+    if v := d.viewer:
+        if page != v.page:
+            caption.insert(0, link(page, v.page, "Open larger interactive view"))
+        attrs = f' data-spectrum="{url(page, v.payload)}" data-signature="{v.signature}"'
+        if v.merged:
+            attrs += (
+                f' data-merged="{url(page, v.merged.payload)}"'
+                f' data-merged-signature="{v.merged.signature}"'
+            )
     if d.json.is_file():
         caption.append(link(page, d.json, "QA measurements (JSON)"))
-    return f"<figure>{picture}<figcaption>{' · '.join(caption) or e(title)}</figcaption></figure>"
+    links = " · ".join(caption) or e(title)
+    return f"<figure{attrs}>{picture}<figcaption>{links}</figcaption></figure>"
 
 
 def _counts(counts):
@@ -891,6 +897,34 @@ def _category_indexes(night):
         page(night, path, title, night.source.stem, sections)
 
 
+def _standalone(night, group, *, build):
+    for diag in (group.diagnostics.get("merge"), group.scientific.get("absolute")):
+        if not diag or not diag.viewer:
+            continue
+        path = diag.viewer.page
+        title = f"{group.obs.target} · {group.obs.mode} — " + (
+            "Merged spectrum" if diag is group.diagnostics["merge"] else "Absolute-flux orders"
+        )
+        html = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{e(title)} | Shuck QA</title>
+<link rel="stylesheet" href="{url(path, night.paths.asset("report.css"))}">
+{_viewer_script(night, path)}</head>
+<body class="standalone"><header><nav><strong>Shuck QA</strong>
+{link(path, group_path(night, group), "Science overview")}</nav></header>
+<main>{figure(path, diag, title)}</main></body></html>
+""".encode()
+        try:
+            if build:
+                write_report_file(path, html)
+            elif not path.is_file() or path.read_bytes() != html:
+                diag.viewer = None
+        except (OSError, ValueError) as exc:
+            diag.viewer = None
+            group.issues.append(f"Interactive page unavailable: {exc}")
+
+
 def generate_report(control, *, refresh_plots=False, new_reduction=False) -> Path:
     """Write local HTML from an existing plan, FITS headers and QA sidecars."""
     night = collect(control)
@@ -899,8 +933,10 @@ def generate_report(control, *, refresh_plots=False, new_reduction=False) -> Pat
     select_scientific_diagnostics(night, refresh=refresh_plots or new_reduction)
     for filename in ("report.css", "sort.js"):
         source = Path(__file__).with_name("report_assets") / filename
-        _write(night.paths.asset(filename), source.read_bytes())
+        write_report_file(night.paths.asset(filename), source.read_bytes())
+    select_viewers(night, refresh=refresh_plots, new_reduction=new_reduction)
     for group in night.groups.values():
+        _standalone(night, group, build=refresh_plots or new_reduction)
         _group_page(night, group)
     for cal in control.calibrations:
         if cal.calib_id in night.calibrations:

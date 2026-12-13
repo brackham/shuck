@@ -182,7 +182,7 @@ night as a unit to preserve the relative links.
 | `standard/<comb_id>.html` | Combined spectrum, stellar parameters and their sources, observer notes, gallery and associated science |
 | `extractions/<comb_id>.html` | Chronological exposure table, sortable measurements, linked full-resolution figures and per-exposure navigation |
 | `calibrations/<calib_id>.html` | Input files, flat, wavelength residuals, rectification and the groups using the set |
-| `assets/` | Local stylesheet and optional table sorting script |
+| `assets/` | Local stylesheet, table sorting, viewer script, one Plotly bundle and its license |
 | `diagnostics/{flat,wavecal,rectification}/` | Original PNG/JSON pairs by calibration set |
 | `diagnostics/extraction/<comb_id>/` | Original PNG/JSON pairs for individual raw exposures |
 | `diagnostics/{combination,telluric,merge}/` | Original spectral PNG/JSON pairs by combination group |
@@ -191,6 +191,8 @@ night as a unit to preserve the relative links.
 | `diagnostics/telluric/continuum_<group>.{png,json}` | Broad continuum estimates, folded residuals and per-order contrast |
 | `diagnostics/telluric/assessment_<group>.json` | Telluric observational context and advisory decisions |
 | `diagnostics/<spectral stage>/refreshed/` | Companion PNGs drawn from saved spectra by an explicit plot refresh |
+| `diagnostics/merge/full/` | Full-range PNG companions on refresh when valid flux extends outside the default view |
+| `diagnostics/merge/interactive/` | Standalone merged and absolute-flux HTML views and native data scripts |
 
 The QA root has one report file, `index.html`. The category index for extractions also links
 to archived diagnostics outside the active galleries. A group named `index` keeps its filename
@@ -266,11 +268,77 @@ extraction profiles and native detector previews used by the other plot writers 
 stored in the final FITS spectra. Archives retain those original figures. A report-writing
 failure leaves the scientific outputs available for a later `shuck qa FILE.shuck` retry.
 
+### Interactive spectral views
+
+The science page and larger standalone pages use the same local viewer. The browser
+loads Plotly and the data scripts as each figure approaches the viewport. The merged
+payload is shared between views. The absolute comparison adds the individual
+corrected orders and the saved pair measurements. Classic script tags work under
+`file://` without a web server, cross-origin fetch or a local JSON request. All
+links are relative. The pinned Plotly Python wheel supplies the browser bundle and
+MIT license. The standalone HTML needs the rest of the QA directory.
+
+Data scripts encode native wavelength, flux and formal uncertainty as little-endian
+binary64 and masks as 16-bit patterns in base64. The browser derives S/N from the
+same sample. Hover values come from these arrays, independently of rendering precision.
+WebGL draws the lines where available, with SVG as a fallback. A gap separates
+nonfinite values, flagged pixels, invalid uncertainties and steps larger than twice
+the median positive absolute wavelength step in each spectrum. Isolated valid
+samples have point markers. Display arrays include separators. Saved arrays are
+unchanged. The full finite wavelength extent includes masked ends.
+
+**Initial limits.** Pool the native samples for the plotted flux axis. The merged
+viewer uses the merge alone. The absolute comparison uses all corrected orders and
+the merge together in erg s⁻¹ cm⁻² Å⁻¹. Each valid sample contributes once per
+plotted spectrum. Keep zero mask, finite wavelength, flux and error, and positive
+error. Select wavelengths strictly inside the existing J3/Kgas ATRAN >0.90 intervals
+when they contain at least 100 valid samples and at least 10% of the valid set.
+With insufficient or unknown coverage, use all valid samples. A low S/N or negative
+flux never disqualifies a sample. The selection describes a reference atmosphere.
+
+Use the 0.1st and 99.5th percentiles with linear interpolation and add 12% of their
+separation at each end. Keep both percentile ranks at least one sample in from the
+ends to resist isolated spikes in shorter arrays. With fewer than 20 samples, pad
+the selected extrema instead. For a constant or nearly constant level (span ≤10⁻¹²
+times the largest absolute endpoint), pad by 12% of that absolute level, using one
+as the scale at zero. An empty selection gives an empty panel labeled “No valid
+samples” with limits −1 to 1. Broad or asymmetric distributions use the same rule.
+The uncertainty panel starts at zero and uses its own padded upper limit from the
+same selection. The S/N panel uses all valid ratios.
+
+The annotations count valid samples below and above the default flux limits.
+**Full range** includes all valid extrema with 4% padding. **Reset** returns to
+the original wavelength and flux ranges. Zoom and pan operate on the shared
+wavelength axis and the selected vertical axis. The uncertainty panel is optional.
+Click to toggle an order or the merge, or Shift-click to isolate a trace. Selecting
+a shaded overlap isolates the pair and merge with local flux limits. **Largest
+mismatch** uses the largest absolute measured median difference. The static detail
+panel retains its own scale and ±1σ bands. Export saves the active plot axes.
+
+**Currency and portability.** A successful `shuckit` builds the views. Use
+`shuck qa FILE.shuck --refresh-plots` on older nights. It keeps original merge PNGs
+and current absolute PNG/measurement pairs, writes display companions and generates
+missing scientific diagnostics. Plain `shuck qa FILE.shuck` selects saved artifacts
+without calculating diagnostics. Display signatures include source names, sizes,
+nanosecond timestamps, SHA-256 content digests, observation metadata, diagnostic
+context, transmission-window digest and versioned display settings. Interactive
+signatures add the viewer version, asset digests and dependency version. The
+generator checks the script contents and associated HTML. The PNG remains the
+fallback for missing, unsupported, stale or disabled interactive views.
+
+Rerun the report command after changing the saved products. An already open or
+copied HTML page cannot check FITS currency. A copied QA directory contains native
+science data. Some browser policies block local scripts or graphics acceleration.
+SVG can be slower on long spectra. Dense blends can obscure individual traces until
+zoomed, and formal errors omit systematic uncertainties. The atlas and percentile
+limits can still exclude real features. Check the full range before interpreting
+an apparent cutoff. [Validation and timing](VALIDATION_PLAN.md#spectral-viewer-validation)
+
 ## Deliberately unsupported in v0.1
 
 Other iSHELL modes, A-B source extraction, extended sources, multiple apertures, thermal-mode sky
 wavecals, adaptive extraction parameters, xcombspec shifting/pruning/shape correction, xtellcor
-residual shift fitting, xcleanspec, and GUI interaction.
+residual shift fitting, xcleanspec, and interactive intervention in numerical reduction.
 
 ### Scientific quality assessment
 

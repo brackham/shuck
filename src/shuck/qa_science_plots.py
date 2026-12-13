@@ -8,15 +8,20 @@ import numpy as np
 from shuck.qa import _heading, _robust_y_limits, plt
 from shuck.qa_metadata import fmt
 from shuck.qa_orders import PHASE, valid
+from shuck.qa_spectral import plot_line, plot_vectors, save_spectrum, spectral_view
 
 FLUX = "Flux density (erg s⁻¹ cm⁻² Å⁻¹)"
 COLORS = ("#295f87", "#c46727", "#537940", "#a45482")
 
 
-def _finish(fig, group, title, subtitle, output, signature):
+def _finish(fig, group, title, subtitle, output, signature, *, view=None, full_path=None):
     try:
         _heading(fig, group.obs.target, group.obs.mode, title, subtitle)
-        fig.savefig(output, dpi=155, metadata={"Shuck-QA": signature})
+        info = {"Shuck-QA": signature}
+        if view is None:
+            fig.savefig(output, dpi=155, metadata=info)
+        else:
+            save_spectrum(fig, view, output, full_path, info, dpi=155)
     finally:
         plt.close(fig)
 
@@ -115,38 +120,24 @@ def exposure_plot(rows, flags, group, output, signature):
     _finish(fig, group, "Exposure quality", subtitle, output, signature)
 
 
-def absolute_plot(orders, merged, metrics, group, output, signature):
+def absolute_plot(orders, merged, metrics, group, output, signature, *, full_path=None):
     """Compare absolute xtellcor orders and the mc_mergespec result at native resolution."""
     fig, axes = plt.subplots(
         3, 1, figsize=(12, 9.5), layout="constrained", gridspec_kw={"height_ratios": [1.5, 1, 1]}
     )
     top, zoom, delta = axes
-    usable = []
     by_number = {o.order: o for o in orders}
     colors = {o.order: COLORS[i % len(COLORS)] for i, o in enumerate(orders)}
+    spectra = list(orders)
     if merged is not None:
-        w, f, err, m = merged
-        top.plot(
-            w,
-            np.where((m == 0) & (err > 0), f, np.nan),
-            color="black",
-            lw=1.35,
-            alpha=0.7,
-            label="Merged spectrum",
-        )
+        spectra.append(merged)
+        w, f, _ = plot_vectors(merged)
+        plot_line(top, w, f, color="black", lw=1.35, alpha=0.7, label="Merged spectrum")
+        top.legend(fontsize=9, loc="lower left")
     for o in orders:
-        ok = valid(o)
-        usable.append(o.flux[ok])
-        top.plot(
-            o.wavelength_micron,
-            np.where(ok, o.flux, np.nan),
-            color=colors[o.order],
-            lw=0.55,
-            alpha=0.85,
-        )
-    if merged is not None:
-        top.legend(fontsize=9)
-    _limits(top, usable)
+        w, f, _ = plot_vectors(o)
+        plot_line(top, w, f, color=colors[o.order], lw=0.55, alpha=0.85)
+    view = spectral_view(spectra)
     pairs = metrics["pairs"]
     for p in pairs:
         if p["range_um"]:
@@ -158,24 +149,15 @@ def absolute_plot(orders, merged, metrics, group, output, signature):
         usable = []
         for n in worst["orders"]:
             o = by_number[n]
-            take = (o.wavelength_micron >= lo) & (o.wavelength_micron <= hi)
-            w = o.wavelength_micron[take]
-            f = np.where(valid(o)[take], o.flux[take], np.nan)
-            err = o.uncertainty[take]
-            zoom.plot(w, f, color=colors[n], label=f"Order {n}", lw=1)
+            w, f, err = plot_vectors(o)
+            f = np.where((w >= lo) & (w <= hi), f, np.nan)
+            plot_line(zoom, w, f, color=colors[n], label=f"Order {n}", lw=1)
             zoom.fill_between(w, f - err, f + err, color=colors[n], alpha=0.16)
             usable.extend([f - err, f + err])
         if merged is not None:
-            w, f, err, m = merged
-            take = (w >= lo) & (w <= hi)
-            zoom.plot(
-                w[take],
-                np.where((m[take] == 0) & (err[take] > 0), f[take], np.nan),
-                color="black",
-                lw=0.8,
-                ls="--",
-                label="Merged",
-            )
+            w, f, _ = plot_vectors(merged)
+            plot_line(zoom, w, f, color="black", lw=0.8, ls="--", label="Merged")
+        zoom.set_xlim(lo, hi)
         _limits(zoom, usable)
         zoom.legend(fontsize=9, ncols=3)
     else:
@@ -198,7 +180,9 @@ def absolute_plot(orders, merged, metrics, group, output, signature):
         ylabel="Median mismatch (%)",
         title="Signed flux difference at matched wavelengths   ·   × insufficient coverage",
     )
-    top.set(title="Native orders and final merge   ·   shaded intervals overlap")
+    top.set_title(
+        "Native orders and final merge   ·   shaded intervals overlap", loc="left", fontsize=10
+    )
     zoom.set(title="Overlap with largest absolute median mismatch   ·   bands show ±1σ per sample")
     for ax in (top, zoom):
         ax.set(xlabel="Vacuum wavelength (µm)", ylabel=FLUX)
@@ -211,6 +195,8 @@ def absolute_plot(orders, merged, metrics, group, output, signature):
         group.obs.subtitle(None) + f" · {len(measured)}/{len(pairs)} measured overlaps",
         output,
         signature,
+        view=view,
+        full_path=full_path,
     )
 
 

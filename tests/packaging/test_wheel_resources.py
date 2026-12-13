@@ -33,6 +33,9 @@ def test_wheel_contains_resources_and_installed_locator_finds_them(tmp_path: Pat
     expected = {f"shuck/data/spextool/{relative}" for relative in REQUIRED_SPEXTOOL_ASSETS}
     expected.update(
         {
+            "shuck/report_assets/viewer.js",
+            "shuck/report_assets/report.css",
+            "shuck/report_assets/sort.js",
             "shuck/data/spextool/README.md",
             "shuck/data/spextool/SHA256SUMS",
             "shuck/data/spextool/data/qa_transmission_windows.dat",

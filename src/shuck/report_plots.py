@@ -14,7 +14,8 @@ from astropy.io import fits
 from PIL import Image
 
 from shuck.merge import MergedSpectrum
-from shuck.qa import draw_combination, draw_merge, draw_telluric
+from shuck.qa import draw_combination, draw_telluric
+from shuck.qa_spectral import FLUX_UNIT
 
 
 @dataclass
@@ -52,7 +53,20 @@ def read_orders(hdus, prefix="ORDER", *, flux_unit=None):
     ]
 
 
-def _redraw(sources, stage, group, diagnostic, output, signature, standard):
+def read_merged(path, group):
+    """Read mc_mergespec output on the same physical scale as the corrected orders."""
+    with fits.open(path, memmap=False) as hdus:
+        header = hdus[0].header
+        if header.get("SCIGRP", group.id) != group.id:
+            raise ValueError("merged FITS identifies another science group")
+        orders = tuple(int(v) for v in header.get("ORDERS", "").split(",") if v)
+        overlaps = group.diagnostics["merge"].metrics.get("overlap_ranges_micron") or ()
+        return MergedSpectrum(
+            *spectral_vectors(hdus["SPECTRUM"], flux_unit=FLUX_UNIT), orders, tuple(overlaps)
+        )
+
+
+def _redraw(sources, stage, group, output, signature, standard):
     metadata = {"Shuck-QA": signature}
     with fits.open(sources[0], memmap=False) as hdus:
         if stage == "telluric":
@@ -97,11 +111,6 @@ def _redraw(sources, stage, group, diagnostic, output, signature, standard):
                 group.combined_obs,
                 png_metadata=metadata,
             )
-        else:
-            overlaps = diagnostic.metrics.get("overlap_ranges_micron") or ()
-            orders = tuple(int(v) for v in hdus[0].header.get("ORDERS", "").split(",") if v)
-            product = MergedSpectrum(*spectral_vectors(hdus["SPECTRUM"]), orders, tuple(overlaps))
-            draw_merge(product, output, group.obs, png_metadata=metadata)
 
 
 def select_spectral_plots(night, *, refresh):
@@ -109,7 +118,6 @@ def select_spectral_plots(night, *, refresh):
     for group in night.groups.values():
         for stage, suffix in (
             ("combination", "combined"),
-            ("merge", "merged"),
             ("telluric", "corrected"),
         ):
             if stage not in group.diagnostics:
@@ -144,7 +152,7 @@ def select_spectral_plots(night, *, refresh):
                     directory.mkdir(parents=True, exist_ok=True)
                     with TemporaryDirectory(dir=directory) as tmp:
                         image = Path(tmp) / output.name
-                        _redraw(sources, stage, group, diag, image, signature, standard)
+                        _redraw(sources, stage, group, image, signature, standard)
                         image.replace(output)
                 with Image.open(output) as image:
                     if image.info.get("Shuck-QA") == signature:

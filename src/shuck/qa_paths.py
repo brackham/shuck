@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 CALIBRATION_STAGES = ("flat", "wavecal", "rectification")
 SPECTRAL_STAGES = ("combination", "telluric", "merge")
@@ -86,6 +87,11 @@ class QAPaths:
         prefix = self.prefix(stage, key)
         return prefix.parent / "refreshed" / f"{prefix.name}.png"
 
+    def spectral(self, kind, key, directory, suffix):
+        if kind not in ("absolute", "merge") or not basename(key):
+            raise ValueError(f"Invalid spectral figure: {kind} {key!r}")
+        return self.stage_directory("merge") / directory / f"{kind}_{key}.{suffix}"
+
     def report(self, category=None, key=None):
         directory = self.root if category is None else self.root / category
         if key is not None and not basename(key):
@@ -97,3 +103,19 @@ class QAPaths:
 
     def asset(self, name):
         return self.root / "assets" / name
+
+
+def write_report_file(path, data):
+    if path.resolve() != path:
+        raise ValueError(f"Report destination follows a symlink: {path}")
+    if path.suffix == ".html" and path.is_file():
+        with path.open("rb") as stream:
+            if b" | Shuck QA</title>" not in stream.read(8192):
+                raise ValueError(f"Report destination contains a different document: {path}")
+    if path.is_file() and path.read_bytes() == data:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / path.name
+        staged.write_bytes(data)
+        staged.replace(path)

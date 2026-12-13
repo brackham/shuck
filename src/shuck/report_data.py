@@ -53,12 +53,22 @@ def _header(path, issues):
     return fits.Header()
 
 
+@dataclass(frozen=True)
+class Viewer:
+    page: Path
+    payload: Path
+    signature: str
+    merged: Viewer | None = None
+
+
 @dataclass
 class Diagnostic:
     png: Path
     json: Path
     metrics: dict
     refreshed_png: Path | None = None
+    full_png: Path | None = None
+    viewer: Viewer | None = None
 
     @property
     def display_png(self):
