@@ -67,14 +67,15 @@ To build the report for an existing or partially reduced night, run
 shuck qa /path/to/night/night.shuck
 ```
 
-To calculate the scientific diagnostics for an existing night, use
+To add or refresh the interactive figures for an existing night, use
 
 ```bash
 shuck qa /path/to/night/night.shuck --refresh-plots
 ```
 
-This reads saved spectra, builds interactive views, and refreshes figures and scientific
-diagnostics under `qa/diagnostics/`. A successful `shuckit` builds the viewers automatically.
+This reads saved spectra and refreshes the displays under `qa/diagnostics/`. It reuses
+current measurements and generates missing or outdated diagnostics from saved products.
+A successful `shuckit` builds the viewers automatically.
 Each plotted diagnostic has one current PNG beside its measurements. A plot refresh updates
 that file and removes verified older display copies. Calibration and individual
 extraction figures remain in place.
@@ -114,6 +115,28 @@ In the absolute-flux comparison, click an order number or **Merged** to toggle i
 Shift-click to isolate it. Select an adjacent pair or **Largest mismatch** to expand
 an overlap and compare the two unnormalized orders with the merge. The standalone
 comparison PNG includes the formal-error bands and signed mismatch plot.
+
+In the remaining order plots, use **All orders** to select one order and zoom to its
+wavelength interval. Click the numbered buttons to change the selection or Shift-click
+to isolate an order. **Reset** restores the original orders, traces and limits.
+
+- **Telluric correction** links the observed standard and modified Vega, the correction
+  multiplier, the corrected science spectrum and its S/N. Zoom on a suspect line and
+  follow the wavelength guide across the panels. Toggle either standard trace or
+  overlay **Uncorrected science** when available. The spectra are normalized per order.
+  Hover for the original flux or count rate and available formal error.
+- **Spectral combination** shows median-normalized orders and S/N for both science and
+  standards. Expand **Exposure scale factors** for the multipliers used in combination.
+  The extraction gallery retains the individual diagnostics.
+- **Extraction quality** aligns nine measurements by exposure start in UTC. Hover to
+  identify an exposure and its advisories. Click a point or choose **Select exposure**
+  to highlight the exposure and follow **Open extraction** to its gallery entry.
+  Marker shapes distinguish measured slit geometry, reference-window fallback, fixed
+  windows and unavailable geometry. Missing measurements leave gaps.
+- **Order-scale continuum modulation** shows corrected flux and the broad continuum,
+  residuals folded by order position, and center-to-edge contrast. Isolating an order
+  keeps the saved median and 16th–84th percentile band as a reference. Hover on the
+  median for the number of contributing orders. The advisory remains experimental.
 
 **Export PNG** downloads your current zoom, visible orders and panels with the
 observational heading, units and a color key. The title and subtitle come from the

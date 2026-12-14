@@ -6,7 +6,6 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import numpy as np
 from astropy import units as u
@@ -15,7 +14,7 @@ from PIL import Image
 
 from shuck.merge import MergedSpectrum
 from shuck.provenance import combined_inputs
-from shuck.qa import draw_combination, draw_telluric
+from shuck.qa_panels import MULTIPLIER_UNIT
 from shuck.qa_paths import write_report_file
 from shuck.qa_spectral import FLUX_UNIT
 
@@ -68,66 +67,50 @@ def read_merged(path, group):
         )
 
 
-def _redraw(sources, stage, group, output, signature, standard):
-    metadata = {"Shuck-Display": signature}
-    with fits.open(sources[0], memmap=False) as hdus:
-        if stage == "telluric":
-            with (
-                fits.open(sources[1], memmap=False) as corr,
-                fits.open(sources[2], memmap=False) as std,
-            ):
-                metrics = group.diagnostics[stage].metrics
-                if (
-                    metrics.get("science_group", group.id) != group.id
-                    or metrics.get("standard_group", standard.id) != standard.id
-                ):
-                    raise ValueError("telluric sidecar identifies different groups")
-                if hdus[0].header.get("SCIGRP", group.id) != group.id:
-                    raise ValueError("corrected FITS identifies a different science group")
-                if hdus[0].header.get("STDGRP", standard.id) != standard.id:
-                    raise ValueError("corrected FITS records a different standard group")
-                histories = [
-                    {
-                        line.removeprefix("STANDARD ")
-                        for line in h[0].header.get("HISTORY", [])
-                        if line.startswith("STANDARD ")
-                    }
-                    for h in (hdus, corr)
-                ]
-                standard_inputs = {exp.name for exp in standard.exposures}
-                if any(names and names != standard_inputs for names in histories):
-                    raise ValueError("standard input lists differ across saved products")
-                draw_telluric(
-                    read_orders(hdus),
-                    read_orders(corr),
-                    read_orders(std),
-                    read_orders(corr, "VEGA"),
-                    output,
-                    target=group.obs.target,
-                    mode=group.obs.mode,
-                    standard=standard.obs.target,
-                    difference=hdus[0].header.get("AMDIFF"),
-                    velocity=corr[0].header.get("VEGASHFT"),
-                    png_metadata=metadata,
-                )
-        elif stage == "combination":
-            header = hdus[0].header
+def read_product(path, kind, group):
+    """Read each xcombspec or xtellcor table on its own native wavelength grid."""
+    with fits.open(path, memmap=False) as h:
+        header = h[0].header
+        key, unit = {
+            "combined": ("COMBID", "DN/s"),
+            "corrected": ("SCIGRP", FLUX_UNIT),
+            "response": ("STDGRP", MULTIPLIER_UNIT),
+        }[kind]
+        if header.get(key, group.id) != group.id:
+            raise ValueError(f"{kind} FITS identifies a different group")
+        if kind == "combined":
             inputs = [name for name, _ in combined_inputs(header)]
-            recorded = group.diagnostics[stage].metrics.get("input_files")
-            if header.get("COMBID", group.id) != group.id or (
-                inputs and recorded and inputs != recorded
-            ):
+            recorded = group.diagnostics["combination"].metrics.get("input_files")
+            if inputs and recorded and inputs != recorded:
                 raise ValueError("combined FITS and QA identify different inputs")
-            orders = read_orders(hdus)
-            if not orders:
-                raise ValueError("no combined order tables")
-            draw_combination(
-                orders,
-                hdus[0].header.get("SCALEORD", "—"),
-                output,
-                group.combined_obs,
-                png_metadata=metadata,
-            )
+        orders = read_orders(h, flux_unit=unit)
+        if not orders or len({o.order for o in orders}) != len(orders):
+            raise ValueError(f"missing or duplicate {kind} orders")
+        models = read_orders(h, "VEGA", flux_unit=FLUX_UNIT) if kind == "response" else []
+        return orders, models, header
+
+
+def check_telluric(group, standard, corrected, response):
+    """Require consistent associations before linking atmospheric and science panels."""
+    metrics = group.diagnostics["telluric"].metrics
+    if (
+        metrics.get("science_group", group.id) != group.id
+        or metrics.get("standard_group", standard.id) != standard.id
+        or corrected.get("STDGRP", standard.id) != standard.id
+    ):
+        raise ValueError("telluric products identify different groups")
+    for header, role, owner in (
+        (corrected, "STANDARD", standard),
+        (response, "STANDARD", standard),
+        (corrected, "SCIENCE", group),
+    ):
+        names = {
+            line.removeprefix(role + " ")
+            for line in header.get("HISTORY", [])
+            if line.startswith(role + " ")
+        }
+        if names and names != {exp.name for exp in owner.exposures}:
+            raise ValueError(f"{role} input lists differ across saved products")
 
 
 def _table_signature(group, stage, sources, standard):
@@ -182,7 +165,10 @@ def select_png(night, group, kind, diag, signature, *, refreshed):
     """Prefer the signed current PNG, then a verified old copy, then an original."""
     info = png_info(diag.png)
     stamp = info.get("Shuck-Display")
-    mismatched = kind == "absolute" and info.get("Shuck-QA") != diag.metrics["signature"]
+    mismatched = (
+        kind in ("absolute", "continuum", "exposures")
+        and info.get("Shuck-QA") != diag.metrics["signature"]
+    )
     if (stamp and stamp != signature) or (info and mismatched):
         diag.display_png = None
         group.issues.append(f"Outdated {kind} figure. Try --refresh-plots.")
@@ -214,38 +200,3 @@ def select_png(night, group, kind, diag, signature, *, refreshed):
                 return
         except (OSError, ValueError) as exc:
             group.issues.append(f"Retained legacy plot {old.name}: {exc}")
-
-
-def select_spectral_plots(night, *, refresh):
-    """Update the canonical combination and telluric plots from the saved spectra."""
-    for group in night.groups.values():
-        for stage, suffix in (
-            ("combination", "combined"),
-            ("telluric", "corrected"),
-        ):
-            if stage not in group.diagnostics:
-                continue
-            diag = group.diagnostics[stage]
-            source = night.proc / f"{group.id}.{suffix}.fits"
-            if not source.is_file():
-                continue
-            sources = [source]
-            standard = night.groups.get(group.standard)
-            if stage == "telluric":
-                if standard is None:
-                    continue
-                sources.extend(
-                    night.proc / f"{standard.id}.{ext}.fits" for ext in ("telluric", "combined")
-                )
-                if not all(p.is_file() for p in sources):
-                    continue
-            signature = _table_signature(group, stage, sources, standard)
-            try:
-                if refresh:
-                    with TemporaryDirectory() as tmp:
-                        image = Path(tmp) / diag.png.name
-                        _redraw(sources, stage, group, image, signature, standard)
-                        write_plot(diag.png, image)
-                select_png(night, group, stage, diag, signature, refreshed=refresh)
-            except (ValueError, OSError, KeyError, TypeError) as exc:
-                group.issues.append(f"Could not load {stage} plot: {exc}")

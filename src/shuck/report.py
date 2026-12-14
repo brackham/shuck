@@ -13,9 +13,8 @@ from shuck.control import FrameType
 from shuck.qa_metadata import fmt, order_median
 from shuck.qa_paths import CATEGORIES, write_report_file
 from shuck.report_data import background_counts, check_spectral_products, collect, model_assets
-from shuck.report_plots import select_spectral_plots
 from shuck.report_science import select_scientific_diagnostics
-from shuck.report_viewers import select_viewers
+from shuck.report_viewers import TITLES, select_viewers
 
 
 def e(value):
@@ -137,11 +136,10 @@ def figure(page, diagnostic, title):
         if page != v.page:
             caption.insert(0, link(page, v.page, "Open larger interactive view"))
         attrs = f' data-spectrum="{url(page, v.payload)}" data-signature="{v.signature}"'
-        if v.merged:
-            attrs += (
-                f' data-merged="{url(page, v.merged.payload)}"'
-                f' data-merged-signature="{v.merged.signature}"'
-            )
+        for name, (path, stamp) in v.sources.items():
+            attrs += f' data-{name}="{url(page, path)}" data-{name}-signature="{stamp}"'
+        if v.gallery:
+            attrs += f' data-gallery="{url(page, v.gallery)}"'
     if d.json.is_file():
         caption.append(link(page, d.json, "QA measurements (JSON)"))
     links = " · ".join(caption) or e(title)
@@ -894,13 +892,11 @@ def _category_indexes(night):
 
 
 def _standalone(night, group, *, build):
-    for diag in (group.diagnostics.get("merge"), group.scientific.get("absolute")):
+    for kind, diag in (group.diagnostics | group.scientific).items():
         if not diag or not diag.viewer:
             continue
         path = diag.viewer.page
-        title = f"{group.obs.target} · {group.obs.mode} — " + (
-            "Merged spectrum" if diag is group.diagnostics["merge"] else "Absolute-flux orders"
-        )
+        title = f"{group.obs.target} · {group.obs.mode} — {TITLES[kind]}"
         html = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -908,7 +904,7 @@ def _standalone(night, group, *, build):
 <link rel="stylesheet" href="{url(path, night.paths.asset("report.css"))}">
 {_viewer_script(night, path)}</head>
 <body class="standalone"><header><nav><strong>Shuck QA</strong>
-{link(path, group_path(night, group), "Science overview")}</nav></header>
+{link(path, group_path(night, group), group.role.value.capitalize() + " overview")}</nav></header>
 <main>{figure(path, diag, title)}</main></body></html>
 """.encode()
         try:
@@ -925,7 +921,6 @@ def generate_report(control, *, refresh_plots=False, new_reduction=False) -> Pat
     """Write local HTML from an existing plan, FITS headers and QA sidecars."""
     night = collect(control)
 
-    select_spectral_plots(night, refresh=refresh_plots)
     select_scientific_diagnostics(night, refresh=refresh_plots or new_reduction)
     for filename in ("report.css", "sort.js"):
         source = Path(__file__).with_name("report_assets") / filename

@@ -20,6 +20,7 @@ from shuck.control import FrameType, parse_control_file, write_control_file
 from shuck.merge import MergedSpectrum
 from shuck.qa import write_merge_qa
 from shuck.qa_orders import clear_pixels, transmission_windows
+from shuck.qa_panels import normalization, order_panels
 from shuck.qa_paths import QAPaths
 from shuck.qa_spectral import plot_vectors, spectral_view
 from shuck.report import generate_report
@@ -160,7 +161,7 @@ def test_native_payload_provenance_and_static_fallback(archive, monkeypatch):
     base = qa / "diagnostics/merge"
     page = qa / "science/visit 1.html"
     content = page.read_text()
-    assert content.count("data-spectrum=") == 2
+    assert content.count("data-spectrum=") == 4
     assert "Original PNG" not in content and "Refreshed PNG" not in content
     assert not list(qa.rglob("refreshed"))
     merge_link = 'href="../diagnostics/merge/merge_visit%201.png">PNG</a>'
@@ -171,7 +172,11 @@ def test_native_payload_provenance_and_static_fallback(archive, monkeypatch):
         stem = kind + "_visit 1"
         payload = _data(base / f"interactive/{stem}.js")
         assert payload["unit"] == "erg s⁻¹ cm⁻² Å⁻¹"
-        assert payload["spectra"][0]["gaps"] == [700]
+        native = payload
+        if kind == "absolute":
+            assert "spectra" not in payload
+            native = _data(qa / "diagnostics/telluric/interactive/corrected_visit 1.js")
+        assert native["spectra"][0]["gaps"] == [700]
         url = stem.replace(" ", "%20")
         prefix = "../diagnostics/merge/"
         assert (
@@ -195,11 +200,11 @@ def test_native_payload_provenance_and_static_fallback(archive, monkeypatch):
             ("error", s.uncertainty),
             ("mask", s.mask),
         ):
-            raw = base64.b64decode(payload["spectra"][0][key])
+            raw = base64.b64decode(native["spectra"][0][key])
             np.testing.assert_array_equal(
                 np.frombuffer(raw, "<u2" if key == "mask" else "<f8"), values
             )
-    assert [o["order"] for o in payload["spectra"]] == [402, 403]
+    assert [o["order"] for o in native["spectra"]] == [402, 403]
     assert payload["pairs"] == json.loads((base / "absolute_visit 1.json").read_text())["pairs"]
     before = _hashes(p for p in qa.rglob("*") if p.is_file())
     generate_report(plan, refresh_plots=True)
@@ -233,10 +238,11 @@ def test_native_payload_provenance_and_static_fallback(archive, monkeypatch):
         assert "data-spectrum=" not in page.read_text() and merge_link in page.read_text()
     (base / "interactive/absolute_visit 1.js").unlink()
     generate_report(plan)
-    assert page.read_text().count("data-spectrum=") == 1
+    assert page.read_text().count("data-spectrum=") == 3
     (qa.parent / "proc/visit 1.merged.fits").touch()
     generate_report(plan)
-    assert "data-spectrum=" not in page.read_text() and merge_link not in page.read_text()
+    assert 'data-spectrum="../diagnostics/merge' not in page.read_text()
+    assert page.read_text().count("data-spectrum=") == 2 and merge_link not in page.read_text()
 
 
 def test_legacy_display_migration_checks_signatures_and_manifest(archive):
@@ -470,3 +476,302 @@ def test_browser_offline_controls(archive, tmp_path):
             page.locator("#merged").scroll_into_view_if_needed()
         assert page.locator("#merged img").is_visible()
         browser.close()
+
+
+@pytest.fixture
+def diagnostics(archive):
+    """Small saved visit with a shared standard and a failed exposure across midnight."""
+    plan, qa, order = archive
+    root, proc = qa.parent, qa.parent / "proc"
+    template = plan.data[0]
+    rows = []
+    names = [f"raw.{n:05}.a.fits" for n in range(12, 16)]
+    for i, name in enumerate(names):
+        rows.append(replace(template, filename=name, telluric_group="std"))
+        raw = fits.PrimaryHDU()
+        raw.header.update(
+            DATE_OBS="2026-04-28" if i < 2 else "2026-04-29",
+            TIME_OBS=["23:58:00", "23:59:00", "00:00:30", "00:02:00"][i],
+            ITIME=30,
+            CO_ADDS=2,
+            TCS_AM=1.23,
+        )
+        raw.writeto(root / "raw" / name)
+        metrics = dict(
+            background_method="on_slit",
+            median_signal_to_noise={"402": 0.09 if i == 2 else 30},
+            background_by_order={
+                "402": dict(
+                    evidence="reference_fallback" if i == 2 else "measured",
+                    nominal_edges_arcsec=[0, 5],
+                    median_edges_arcsec=[0.25, 5.25],
+                )
+            },
+        )
+        path = QAPaths(qa).prefix("extraction", Path(name).stem, "visit 1")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Path(str(path) + ".json").write_text(json.dumps(metrics))
+    rows.append(
+        replace(
+            template,
+            filename="std.fits",
+            frametype=FrameType.STANDARD,
+            target="Reference",
+            comb_id="std",
+            telluric_group=None,
+        )
+    )
+    plan = replace(plan, data=tuple(rows))
+    write_control_file(plan, plan.source_path)
+    with fits.open(proc / "visit 1.merged.fits", mode="update") as hdus:
+        header = hdus[0].header
+        del header["HISTORY"]
+        for name in names:
+            header.add_history(f"SCIENCE {name}")
+    response = replace(order, flux=order.flux.copy(), uncertainty=order.uncertainty.copy())
+    model = replace(
+        order, flux=np.full_like(order.flux, 1e-13), uncertainty=np.zeros_like(order.flux)
+    )
+    counts = replace(order, flux=order.flux * 1e15, uncertainty=order.uncertainty * 1e15)
+    counts.flux[950] = 0.01
+    for key, members in (("visit 1", names), ("std", ["std.fits"])):
+        primary = fits.PrimaryHDU()
+        primary.header.update(COMBID=key, SCALEORD=402)
+        for i, name in enumerate(members):
+            primary.header.add_history(f"INPUT {name} SCALE {14 if i == 2 else 1}")
+        fits.HDUList([primary, *[_table(counts, f"ORDER{n}") for n in (402, 403)]]).writeto(
+            proc / f"{key}.combined.fits"
+        )
+    fits.HDUList(
+        [
+            fits.PrimaryHDU(),
+            *[
+                _table(o, f"{kind}{n}")
+                for n in (402, 403)
+                for o, kind in ((response, "ORDER"), (model, "VEGA"))
+            ],
+        ]
+    ).writeto(proc / "std.telluric.fits")
+    return plan, qa, counts
+
+
+def test_linked_diagnostic_payloads_and_currency(diagnostics, monkeypatch):
+    plan, qa, counts = diagnostics
+    inputs = _hashes([*qa.parent.rglob("*.fits"), *qa.rglob("*.json"), plan.source_path])
+    generate_report(plan, new_reduction=True)
+    assert inputs == _hashes(inputs)
+    page = qa / "science/visit 1.html"
+    content = page.read_text()
+    assert content.count("data-spectrum=") == 6
+    assert content.count("data-corrected=") == 3 and content.count("data-combined=") == 2
+    assert 'data-gallery="../extractions/visit%201.html"' in content
+    assert (qa / "standard/std.html").read_text().count("data-spectrum=") == 2
+    combination = qa / "diagnostics/combination/interactive"
+    telluric = qa / "diagnostics/telluric/interactive"
+    native = _data(combination / "combined_visit 1.js")["spectra"][0]
+    np.testing.assert_array_equal(
+        np.frombuffer(base64.b64decode(native["flux"]), "<f8"), counts.flux
+    )
+    assert native["median"] == np.median(counts.flux[(counts.mask == 0) & np.isfinite(counts.flux)])
+    response = _data(telluric / "response_std.js")
+    assert "wave" not in response["models"][0]
+    assert response["models"][0]["positive"] == 1e-13
+    for folder, kind in [
+        (combination, "combination"),
+        (telluric, "telluric"),
+        (telluric, "continuum"),
+        (combination, "exposures"),
+    ]:
+        stem = kind + "_visit 1"
+        d = _data(folder / f"{stem}.js")
+        png = folder.parent / f"{stem}.png"
+        assert (folder / f"{stem}.html").is_file()
+        assert "spectra" not in d
+        with Image.open(png) as im:
+            assert im.info["Shuck-Display"]
+            if kind != "exposures":
+                assert json.loads(im.info["Shuck-View"]) == d["view"]
+            if kind in ("exposures", "continuum"):
+                m = json.loads(png.with_suffix(".json").read_text())
+                assert im.info["Shuck-QA"] == m["signature"]
+        if kind == "telluric":
+            assert d["uncorrected"] and d["multiplier"] == "erg cm⁻² Å⁻¹ DN⁻¹"
+            panel = d["view"]["panels"]["response"]
+            assert panel["limits"][1] < 1e-12 < 1e-10 < panel["full"][1]
+            assert (folder.parent / f"full/{stem}.png").is_file()
+        if kind == "combination":
+            assert d["scales"][2][1] == 14 and d["unit"] == "DN/s"
+            assert d["view"]["panels"]["flux"]["limits"][0] <= 0
+        if kind == "continuum":
+            assert d["metrics"]["profiles"] == m["profiles"]
+            assert d["metrics"]["stack"] == [None] * 20
+        if kind == "exposures":
+            assert d["rows"] == m["exposures"] and len(d["flags"]) == 2
+            assert d["rows"][2]["displacement"] is None and d["rows"][1]["displacement"] == 0.25
+    before = _hashes(p for p in qa.rglob("*") if p.is_file())
+    monkeypatch.setattr("shuck.report_science._calculate", lambda *a: pytest.fail("measured"))
+    generate_report(plan, refresh_plots=True)
+    assert before == _hashes(p for p in qa.rglob("*") if p.is_file())
+    monkeypatch.setattr(report_viewers, "read_product", lambda *a: pytest.fail("read arrays"))
+    generate_report(plan)
+    assert before == _hashes(p for p in qa.rglob("*") if p.is_file())
+    for file, missing in [
+        (combination / "combined_std.js", 1),
+        (telluric / "corrected_visit 1.js", 3),
+        (combination / "exposures_visit 1.html", 1),
+    ]:
+        saved = file.read_bytes()
+        file.write_bytes(saved[:-5])
+        generate_report(plan)
+        assert page.read_text().count("data-spectrum=") == 6 - missing
+        assert "telluric_visit%201.png" in page.read_text()
+        file.write_bytes(saved)
+    with fits.open(qa.parent / "proc/std.telluric.fits", mode="update") as hdus:
+        hdus["VEGA402"].data["FLUX"][0] *= 2
+    generate_report(plan)
+    assert page.read_text().count("data-spectrum=") == 5
+    assert "Outdated telluric figure" in page.read_text()
+
+
+@pytest.mark.skipif(not os.getenv("SHUCK_QA_BROWSER"), reason="set SHUCK_QA_BROWSER=chrome")
+def test_diagnostic_controls_and_exports(diagnostics, tmp_path):
+    from playwright.sync_api import sync_playwright
+
+    plan, qa, counts = diagnostics
+    generate_report(plan, refresh_plots=True)
+    copy = shutil.copytree(qa, tmp_path / "relocated #2 & friends")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=os.environ["SHUCK_QA_BROWSER"])
+        page = browser.new_page(offline=True, viewport={"width": 1440, "height": 1080})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on(
+            "request", lambda req: errors.append(req.url) if req.url.startswith("http") else None
+        )
+        page.add_init_script("""const paint=CanvasRenderingContext2D.prototype.fillText;
+          CanvasRenderingContext2D.prototype.fillText=function(text,...args){
+            (this.canvas.labels ??= []).push(text);
+            return paint.call(this,text,...args);
+          };
+          const save=HTMLCanvasElement.prototype.toBlob;
+          HTMLCanvasElement.prototype.toBlob=function(...args){
+            window.labels=this.labels; return save.apply(this,args);
+          };""")
+        graph = page.locator(".spectrum")
+
+        def click(name):
+            page.get_by_role("button", name=name, exact=True).click()
+
+        def inspect(kind):
+            path = next(copy.glob(f"diagnostics/*/interactive/{kind}_visit 1.html"))
+            page.goto(path.as_uri())
+            page.wait_for_selector("figure.interactive")
+
+        def export(label):
+            state = """g=>[Object.keys(g.layout).filter(k=>k.includes("axis")).map(k=>
+              [g.layout[k].range,g.layout[k].domain]),g.data.map(t=>t.visible),
+              g.clientWidth,g.clientHeight]"""
+            before = graph.evaluate(state)
+            with page.expect_download() as dl:
+                click("Export PNG")
+            assert graph.evaluate(state) == before
+            labels = page.evaluate("window.labels")
+            assert labels[:2] == page.locator(".view-heading > *").all_text_contents()
+            assert label in labels and "Order 403" not in labels
+            with Image.open(dl.value.path()) as im:
+                assert im.format == "PNG" and im.height > 2 * before[-1]
+
+        for kind in ("combination", "telluric", "continuum"):
+            inspect(kind)
+            page.get_by_label("Isolate order").select_option("402")
+            assert graph.evaluate("g=>g.data.every(t=>!t.visible || t.meta.order!==403)")
+            if kind == "continuum":
+                assert graph.evaluate("""g=>g.layout.xaxis2.range.join()==="0,1" &&
+                  g.data.some(t=>t.meta.role==='stack' && t.visible && t.y.every(y=>y==null))""")
+                click("Profiles")
+                assert graph.evaluate("g=>g.data.every(t=>t.meta.role!=='profiles'||!t.visible)")
+            else:
+                assert graph.evaluate("g=>g._fullData.every(t=>t.xaxis==='x')")
+                if kind == "telluric":
+                    assert graph.evaluate("""g=>g.data.some(t=>t.meta.role==='model' &&
+                         t.y[100]===1 && t.visible)""")
+                    click("Modified Vega")
+                    click("Uncorrected science")
+                    assert graph.evaluate("""g=>g.data.some(t=>t.meta.role==='raw'&&t.visible)
+                         && !g.data.some(t=>t.meta.role==='model'&&t.visible)""")
+                else:
+                    graph.evaluate("""g=>g.emit('plotly_hover',{points:[{
+                        data:g.data[0],pointNumber:100}]})""")
+                    text = page.locator(".readout").inner_text()
+                    assert f"{counts.flux[100]:.6e}".replace("e+00", "e+0") in text
+                    assert "DN/s" in text
+                    assert f"{counts.wavelength_micron[100]:.9f}" in text
+            graph.evaluate("""g=>Plotly.relayout(g,{"xaxis.range":[1.28,1.29]}).then(()=>true)""")
+            export("Order 402")
+            click("Full range")
+            if kind == "telluric":
+                assert graph.evaluate("g=>g.layout.yaxis2.range[1]>1e-10")
+            click("Reset")
+            assert page.get_by_label("Isolate order").input_value() == "all"
+
+        inspect("exposures")
+        assert graph.evaluate("""g=>g.data.length===9 && g.data.every(t=>t.type==='scatter')
+             && g.data[7].y[2]===null && g.data[7].y[1]===.25""")
+        assert "Low extracted S/N" in page.locator(".exposures").inner_text()
+        graph.evaluate("""g=>Plotly.relayout(g,{"xaxis.range":
+           ["2026-04-28 23:59:00","2026-04-29 00:01:00"]}).then(()=>true)""")
+        assert graph.evaluate("""g=>g.layout.xaxis.range.join()===g.layout.xaxis9.range.join()""")
+        page.get_by_label("Select exposure").select_option("2")
+        assert graph.evaluate("g=>g.data.every(t=>t.marker.line.width[2]>0)")
+        export("Reference-window fallback")
+        page.get_by_role("link", name="Open extraction 00014").click()
+        assert page.url.endswith("visit%201.html#exp-3")
+        assert "raw.00014.a.fits" in page.locator("#exp-3").inner_text()
+        page.set_viewport_size({"width": 390, "height": 844})
+        inspect("telluric")
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        # Check both rendering fallbacks with the complete, relocated diagnostic set.
+        page.add_init_script("""const get = HTMLCanvasElement.prototype.getContext;
+            HTMLCanvasElement.prototype.getContext = function (type,...args) {
+              return type.includes('webgl') ? null : get.call(this,type,...args);
+            };""")
+        inspect("combination")
+        assert graph.evaluate("g=>g.data.every(t=>t.type==='scatter')")
+        nojs = browser.new_page(offline=True, java_script_enabled=False)
+        nojs.goto((copy / "science/visit 1.html").as_uri())
+        for section in ("combination", "extractions", "telluric", "continuum"):
+            assert nojs.locator("#" + section + " figure img").is_visible()
+        (copy / "diagnostics/telluric/interactive/response_std.js").unlink()
+        with page.expect_event("requestfailed", predicate=lambda req: "response_std" in req.url):
+            page.goto((copy / "diagnostics/telluric/interactive/telluric_visit 1.html").as_uri())
+        assert page.locator("figure img").is_visible()
+        assert not errors
+        browser.close()
+
+
+def test_panel_ranges_preserve_signed_absorption_and_all_snr(monkeypatch):
+    source = spectrum(np.full(1000, 12.0))
+    source.flux[10:15] = -3.0
+    source.flux[850:] = 5000.0
+    source.uncertainty[120] = 0.0001
+    source.mask[899] = 2
+    original = source.flux.copy()
+    monkeypatch.setattr(
+        "shuck.qa_panels.display_windows", lambda: np.array([1.26, source.wavelength_micron[850]])
+    )
+    panels = order_panels([source])["panels"]
+    lo, hi = panels["flux"]["limits"]
+    assert lo < -0.25 < 0 < 1 < hi < 2
+    assert panels["flux"]["outside"] == 149
+    assert panels["flux"]["full"][1] > 5000 / 12
+    assert panels["snr"]["limits"] == panels["snr"]["full"]
+    assert panels["snr"]["limits"][1] > 120000
+    np.testing.assert_array_equal(source.flux, original)
+    source.flux[:] = 0
+    assert normalization(source) is None
+    assert order_panels([source])["panels"]["flux"]["total"] == 0
+    assert order_panels([source])["panels"]["snr"]["total"] == 999
+    source.flux[:500] = -1
+    source.flux[500:] = 1
+    assert normalization(source, positive=True) == 1
+    assert normalization(source) == -1

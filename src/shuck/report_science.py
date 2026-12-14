@@ -9,7 +9,6 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 from astropy.io import fits
-from PIL import Image
 
 from shuck.control import FrameType
 from shuck.qa_metadata import number
@@ -35,10 +34,9 @@ from shuck.qa_orders import (
     transmission_windows,
 )
 from shuck.qa_paths import diagnostic_pair
-from shuck.qa_science_plots import continuum_plot, exposure_plot
 from shuck.qa_spectral import FLUX_UNIT
 from shuck.report_data import Diagnostic
-from shuck.report_plots import read_orders, write_plot
+from shuck.report_plots import read_orders
 from shuck.resources import spextool_root
 
 STAGE = {
@@ -193,12 +191,11 @@ def modulation_flags(metrics, group_id):
     return []
 
 
-def _calculate(night, group, standard, kind, image, signature):
+def _calculate(night, group, standard, kind):
     proc = night.proc
     if kind == "exposures":
         rows = exposure_rows(group, proc)
         flags = exposure_flags(rows) if group.membership_known else []
-        exposure_plot(rows, flags, group, image, signature)
         result = dict(exposures=rows, flags=flags)
         if group.role == FrameType.STANDARD:
             result["standard_snr"] = combined_snr(proc, group)
@@ -231,20 +228,15 @@ def _calculate(night, group, standard, kind, image, signature):
     if kind == "continuum":
         m = continuum(orders, bounds)
         m["flags"] = modulation_flags(m, group.id)
-        continuum_plot(orders, m, group, image, signature)
         return m
     # The spectral display writer draws the comparison once, using the saved metrics.
     return overlap_agreement(orders, bounds)
 
 
-def _saved_diagnostic(sidecar, png, signature):
+def _saved_diagnostic(sidecar, signature):
     data = json.loads(sidecar.read_text(encoding="utf-8"))
     if data["signature"] != signature:
         raise ValueError("inputs or metric version changed")
-    if png is not None:
-        with Image.open(png) as im:
-            if im.info.get("Shuck-QA") != signature:
-                raise ValueError("figure and measurements differ")
     return data
 
 
@@ -267,30 +259,24 @@ def select_scientific_diagnostics(night, *, refresh):
             try:
                 standard = night.groups.get(group.standard)
                 provenance, signature = _provenance(night, group, standard, kind)
-                # A missing or outdated comparison image never invalidates current measurements.
-                data = None
-                if not refresh or kind == "absolute":
-                    try:
-                        data = _saved_diagnostic(
-                            sidecar, None if kind in ("assessment", "absolute") else png, signature
-                        )
-                    except (KeyError, ValueError, OSError, TypeError):
-                        if not refresh:
-                            raise
+                # Display refreshes reuse every current measurement, even without its image.
+                try:
+                    data = _saved_diagnostic(sidecar, signature)
+                except (KeyError, ValueError, OSError, TypeError):
+                    if not refresh:
+                        raise
+                    data = None
                 if data is None:
                     if prefix.parent.resolve() != prefix.parent:
                         raise ValueError("diagnostic directory follows a symlink")
                     prefix.parent.mkdir(parents=True, exist_ok=True)
                     with TemporaryDirectory(dir=prefix.parent) as tmp:
-                        image = Path(tmp) / png.name
-                        metrics = _calculate(night, group, standard, kind, image, signature)
+                        metrics = _calculate(night, group, standard, kind)
                         data = dict(provenance=provenance, signature=signature, **_clean(metrics))
                         staged = Path(tmp) / sidecar.name
                         staged.write_text(
                             json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8"
                         )
-                        if kind not in ("assessment", "absolute"):
-                            write_plot(png, image)
                         if not sidecar.is_file() or staged.read_bytes() != sidecar.read_bytes():
                             staged.replace(sidecar)
                 group.scientific[kind] = Diagnostic(png, sidecar, data)

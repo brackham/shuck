@@ -190,8 +190,10 @@ night as a unit to preserve the relative links.
 | `diagnostics/merge/absolute_<group>.{png,json}` | Corrected orders and merge on the physical flux scale, paired overlaps |
 | `diagnostics/telluric/continuum_<group>.{png,json}` | Broad continuum estimates, folded residuals and per-order contrast |
 | `diagnostics/telluric/assessment_<group>.json` | Telluric observational context and advisory decisions |
-| `diagnostics/merge/full/` | Full-range PNGs when valid flux extends outside the default view |
-| `diagnostics/merge/interactive/` | Standalone merged and absolute-flux HTML views and native data scripts |
+| `diagnostics/{merge,combination,telluric}/full/` | Full-range PNGs for clipped spectral views |
+| `diagnostics/merge/interactive/` | Merged and absolute-flux views, native merge, pair measurements |
+| `diagnostics/combination/interactive/` | Combination and exposure views, one combined spectrum per group |
+| `diagnostics/telluric/interactive/` | Telluric and continuum views, corrected orders per science group, response and Vega per standard |
 
 The QA root has one report file, `index.html`. The category index for extractions also links
 to archived diagnostics outside the active galleries. A group named `index` keeps its filename
@@ -279,10 +281,15 @@ with different background methods each have their own QA and provenance.
 
 ### Interactive spectral views
 
-The science page and larger standalone pages use the same local viewer. The browser
+The science, standard and larger standalone pages use the same local viewer. The browser
 loads Plotly and the data scripts as each figure approaches the viewport. The merged
-payload is shared between views. The absolute comparison adds the individual
-corrected orders and the saved pair measurements. Classic script tags work under
+payload also serves the absolute comparison. The comparison, telluric and continuum
+figures use the same corrected-order script. Combined count rates serve the group
+view and the corresponding telluric panels. Each standard supplies one response
+script containing the multiplier and modified Vega for all its science groups.
+An identical Vega wavelength vector uses the multiplier's copy. Distinct grids
+remain separate. Small scripts hold the figure settings and saved measurements.
+The loader caches scripts by relative URL within a page. Classic script tags work under
 `file://` without a web server, cross-origin fetch or a local JSON request. All
 links are relative. The pinned Plotly Python wheel supplies the browser bundle and
 MIT license. The standalone HTML needs the rest of the QA directory.
@@ -290,7 +297,10 @@ MIT license. The standalone HTML needs the rest of the QA directory.
 Data scripts encode native wavelength, flux and formal uncertainty as little-endian
 binary64 and masks as 16-bit patterns in base64. The browser derives S/N from the
 same sample. Hover values come from these arrays, independently of rendering precision.
-WebGL draws the lines where available, with SVG as a fallback. A gap separates
+WebGL draws the native lines where available, with SVG as a fallback. Small
+exposure, continuum and contrast series use SVG. Once more than two WebGL figures
+are active, the page releases offscreen plots outside the preload margin. Returning
+to the plot restores its axes, traces and visibility. A gap separates
 nonfinite values, flagged pixels, invalid uncertainties and steps larger than twice
 the median positive absolute wavelength step in each spectrum. Isolated valid
 samples have point markers. Display arrays include separators. Saved arrays are
@@ -324,22 +334,71 @@ a shaded overlap isolates the pair and merge with local flux limits. **Largest
 mismatch** uses the largest absolute measured median difference. The static detail
 panel retains its own scale and ±1σ bands.
 
+**Combined and telluric orders.** All panels within either figure share one vacuum
+wavelength axis and have independent vertical axes. Use the order menu or Shift-click
+a numbered button to isolate an order and expand its wavelength interval. Click
+buttons to combine orders. Full range retains the selection. Reset restores the
+defaults. A vertical guide marks the hovered sample. The native grids can differ
+between products. The guide does not imply a common pixel index.
+
+The combination panel and corrected science panel divide each order by the median
+of its unmasked finite flux with finite uncertainty, preserving signed values. A zero
+or unavailable median leaves the normalized trace blank. The S/N panels use the native
+flux and positive formal error. The combination heading gives the scaling order.
+The expandable list uses recorded multipliers from FITS history, falling back to
+combination QA. Individual extractions stay in the gallery.
+
+The standard and modified Vega divide by their own positive, finite, unmasked
+per-order medians. Both show positive samples. A model has no measured uncertainty.
+The multiplier is the saved correction in erg cm⁻² Å⁻¹ DN⁻¹, including valid filled
+values. Both the model and the multiplier use finite wavelength and flux and zero
+mask without requiring positive uncertainty. The optional uncorrected overlay uses
+the combined science spectrum with its own median normalization. Native hover reports
+combined count rate in DN/s, Vega and corrected flux density in erg s⁻¹ cm⁻² Å⁻¹,
+and error and S/N when available. No shifts or corrections are fitted in the viewer.
+
+For normalized flux and multiplier axes use the high-transmission coverage test
+and padded percentiles above, independently per panel. The standard and model
+share a normalized axis. Normalized limits include at least −0.02 through 1.02
+to retain absorption to zero and the median level. The optional uncorrected overlay
+contributes to full range only. All valid S/N extrema remain in view. The PNGs
+use the same default limits and count samples outside them.
+
+**Exposure quality.** Nine SVG panels use matched date axes including the UTC day.
+The range covers the first through last start with 9% padding or 30 seconds per side,
+whichever is larger. All measured values, including extreme scales, determine the
+vertical ranges. Hover for the raw file, UTC, integration, geometry, advisories
+and measurement. Select a point or exposure number to outline the corresponding
+measurements and link to its gallery entry. The selector includes untimed records.
+Empty panels explicitly report missing measurements. Narrow screens use a single
+column when the viewer initializes.
+
+**Continuum modulation.** The corrected orders use the physical flux policy above.
+The residual and contrast panels include zero and every measured extremum with
+9% padding. Select an order across all three panels. The wavelength, fractional
+position and order-number axes zoom independently. The continuum, profiles, saved
+stack and dispersion can be toggled. The median, band, bin counts, contrast and
+experimental advisory always describe the original group. Unmeasured bins and
+contrasts remain absent. The scientific definitions appear below.
+
 **Export PNG** snapshots the plot at twice its displayed dimensions, preserving
 the current limits, visible traces, panel layout and axis units. A detached canvas
 adds the target, mode, stage and the available observation details from the viewer
 heading. These include date, exposure count, total integration time, mean airmass
-and merged median S/N. The color key follows the visible traces. Export leaves the
+and merged median S/N. The color key follows the visible traces and selected
+orders. Exposure exports retain the geometry key and selected point outlines.
+Hover labels, the transient wavelength guide and HTML controls are excluded. Export leaves the
 live plot and report files unchanged. The **PNG** and optional **Full-range PNG**
 links open the standalone Matplotlib views, independent of the interactive controls.
 
 **Currency and portability.** A successful `shuckit` builds the views. Use
 `shuck qa FILE.shuck --refresh-plots` on older nights. It updates the current PNGs,
-reuses valid overlap measurements and generates missing scientific diagnostics.
+reuses current measurements and generates missing or outdated scientific diagnostics.
 Plain `shuck qa FILE.shuck` selects saved artifacts
 without calculating diagnostics. Display signatures include source names, sizes,
 nanosecond timestamps, SHA-256 content digests, observation metadata, diagnostic
-context, transmission-window digest and versioned display settings. The absolute
-PNG carries both the scientific `Shuck-QA` signature from the JSON and a separate
+context, transmission-window digest and versioned display settings. The absolute, continuum and exposure
+PNGs carry both the scientific `Shuck-QA` signature from the JSON and a separate
 `Shuck-Display` signature for the rendering. Interactive
 signatures add the viewer version, asset digests and dependency version. The
 generator checks the script contents and associated HTML. The PNG remains the
