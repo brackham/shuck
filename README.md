@@ -75,6 +75,10 @@ shuck qa /path/to/night/night.shuck --refresh-plots
 
 This reads saved spectra, builds interactive views, and refreshes figures and scientific
 diagnostics under `qa/diagnostics/`. A successful `shuckit` builds the viewers automatically.
+Each plotted diagnostic has one current PNG beside its measurements. A plot refresh updates
+that file and removes verified older display copies. Calibration and individual
+extraction figures remain in place.
+
 Plain report regeneration selects current figures and measurements. Both commands preserve
 the raw data and scientific FITS products. Copy the whole `qa/` directory to share a
 report offline. It contains the native spectra, so treat it as observational data.
@@ -111,8 +115,14 @@ Shift-click to isolate it. Select an adjacent pair or **Largest mismatch** to ex
 an overlap and compare the two unnormalized orders with the merge. The standalone
 comparison PNG includes the formal-error bands and signed mismatch plot.
 
-Use **Export PNG** for the current axes or the links below each figure for a larger
-viewer and standalone Matplotlib PNGs. With scripts disabled the PNGs remain visible.
+**Export PNG** downloads your current zoom, visible orders and panels with the
+observational heading, units and a color key. The title and subtitle come from the
+viewer, including the median S/N for merged spectra. This leaves the report unchanged.
+
+Below the figure, **Open larger interactive view** opens a separate page. **PNG**
+opens the current standalone Matplotlib figure. **Full-range PNG** appears when valid
+flux lies outside the default limits. **QA measurements (JSON)** opens the saved
+measurements. With scripts disabled the PNGs remain visible.
 Plotly is installed with Shuck and copied locally with its [license](THIRD_PARTY_NOTICES.md#plotlyjs).
 Opening the report needs no Python, server, CDN or network connection.
 [Display policy and limitations](docs/PIPELINE_SPEC.md#interactive-spectral-views)

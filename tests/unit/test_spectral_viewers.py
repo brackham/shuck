@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -12,7 +13,7 @@ from urllib.parse import unquote
 import numpy as np
 import pytest
 from astropy.io import fits
-from PIL import Image
+from PIL import Image, ImageChops, PngImagePlugin
 
 from shuck import qa_spectral, report_viewers
 from shuck.control import FrameType, parse_control_file, write_control_file
@@ -138,7 +139,13 @@ def archive(tmp_path):
     fits.HDUList([fits.PrimaryHDU(), _table(t, "ORDER402"), _table(b, "ORDER403")]).writeto(
         proc / "visit 1.corrected.fits"
     )
-    fits.HDUList([fits.PrimaryHDU(), _table(t, "SPECTRUM")]).writeto(proc / "visit 1.merged.fits")
+    merged_header = fits.PrimaryHDU()
+    merged_header.header.add_history(f"SCIENCE {row.filename}")
+    fits.HDUList([merged_header, _table(t, "SPECTRUM")]).writeto(proc / "visit 1.merged.fits")
+    (root / "raw").mkdir()
+    raw = fits.PrimaryHDU()
+    raw.header.update(DATE_OBS="2026-04-28", ITIME=30, CO_ADDS=2, TCS_AM=1.23)
+    raw.writeto(root / "raw" / row.filename)
     product = MergedSpectrum(t.wavelength_micron, t.flux, t.uncertainty, t.mask, (402, 403), ())
     paths = QAPaths.from_control(plan)
     write_merge_qa(product, paths.prefix("merge", "visit 1"))
@@ -147,12 +154,16 @@ def archive(tmp_path):
 
 def test_native_payload_provenance_and_static_fallback(archive, monkeypatch):
     plan, qa, s = archive
-    source = _hashes([*qa.parent.rglob("*.fits"), *qa.rglob("*.*")])
+    source = _hashes([*qa.parent.rglob("*.fits"), *qa.rglob("*.json")])
     generate_report(plan, refresh_plots=True)
     assert source == _hashes(source)
     base = qa / "diagnostics/merge"
     page = qa / "science/visit 1.html"
-    assert page.read_text().count("data-spectrum=") == 2 and "Original PNG" in page.read_text()
+    content = page.read_text()
+    assert content.count("data-spectrum=") == 2
+    assert "Original PNG" not in content and "Refreshed PNG" not in content
+    assert not list(qa.rglob("refreshed"))
+    merge_link = 'href="../diagnostics/merge/merge_visit%201.png">PNG</a>'
     assert [p.name for p in qa.iterdir() if p.is_file()] == ["index.html"]
     assert list(qa.rglob("plotly.min.js")) == [qa / "assets/plotly.min.js"]
     assert "MIT License" in (qa / "assets/plotly-LICENSE.txt").read_text()
@@ -161,7 +172,21 @@ def test_native_payload_provenance_and_static_fallback(archive, monkeypatch):
         payload = _data(base / f"interactive/{stem}.js")
         assert payload["unit"] == "erg s⁻¹ cm⁻² Å⁻¹"
         assert payload["spectra"][0]["gaps"] == [700]
-        with Image.open(base / f"refreshed/{stem}.png") as im:
+        url = stem.replace(" ", "%20")
+        prefix = "../diagnostics/merge/"
+        assert (
+            f'<a href="{prefix}interactive/{url}.html">Open larger interactive view</a> · '
+            f'<a href="{prefix}{url}.png">PNG</a> · '
+            f'<a href="{prefix}full/{url}.png">Full-range PNG</a> · '
+            f'<a href="{prefix}{url}.json">QA measurements (JSON)</a>'
+        ) in content
+        with Image.open(base / f"{stem}.png") as im:
+            assert "Shuck-Display" in im.info
+            if kind == "absolute":
+                assert (
+                    im.info["Shuck-QA"]
+                    == json.loads((base / f"{stem}.json").read_text())["signature"]
+                )
             assert json.loads(im.info["Shuck-View"]) == payload["view"]
         assert (base / f"full/{stem}.png").exists()
         for key, values in (
@@ -178,11 +203,11 @@ def test_native_payload_provenance_and_static_fallback(archive, monkeypatch):
     assert payload["pairs"] == json.loads((base / "absolute_visit 1.json").read_text())["pairs"]
     before = _hashes(p for p in qa.rglob("*") if p.is_file())
     generate_report(plan, refresh_plots=True)
-    assert before == _hashes(before)
+    assert before == _hashes(p for p in qa.rglob("*") if p.is_file())
     monkeypatch.setattr(report_viewers, "read_merged", lambda *a: pytest.fail("read arrays"))
     monkeypatch.setattr("shuck.report_science._calculate", lambda *a: pytest.fail("recalculated"))
     generate_report(plan)
-    assert before == _hashes(before)
+    assert before == _hashes(p for p in qa.rglob("*") if p.is_file())
     for path in (
         qa / "assets/plotly.min.js",
         qa / "assets/viewer.js",
@@ -196,22 +221,105 @@ def test_native_payload_provenance_and_static_fallback(archive, monkeypatch):
             'id="merged"' in page.read_text()
             and 'data-spectrum="../diagnostics/merge/interactive/merge' not in page.read_text()
         )
-        assert "Refreshed PNG" in page.read_text()
+        assert merge_link in page.read_text()
         path.write_bytes(data)
     with monkeypatch.context() as m:
         m.setattr(qa_spectral, "POLICY", replace(qa_spectral.POLICY, padding=0.5))
         generate_report(plan)
-        assert "data-spectrum=" not in page.read_text() and "Refreshed PNG" not in page.read_text()
+        assert "data-spectrum=" not in page.read_text() and merge_link not in page.read_text()
     with monkeypatch.context() as m:
         m.setattr(report_viewers, "VIEWER_VERSION", 1000)
         generate_report(plan)
-        assert "data-spectrum=" not in page.read_text() and "Refreshed PNG" in page.read_text()
+        assert "data-spectrum=" not in page.read_text() and merge_link in page.read_text()
     (base / "interactive/absolute_visit 1.js").unlink()
     generate_report(plan)
     assert page.read_text().count("data-spectrum=") == 1
     (qa.parent / "proc/visit 1.merged.fits").touch()
     generate_report(plan)
-    assert "data-spectrum=" not in page.read_text() and "Refreshed PNG" not in page.read_text()
+    assert "data-spectrum=" not in page.read_text() and merge_link not in page.read_text()
+
+
+def test_legacy_display_migration_checks_signatures_and_manifest(archive):
+    plan, qa, _ = archive
+    paths = QAPaths(qa)
+    base = qa / "diagnostics/merge"
+    canonical = base / "merge_visit 1.png"
+    original = canonical.read_bytes()
+    generate_report(plan, refresh_plots=True)
+    expected = canonical.read_bytes()
+    old, earlier = paths.legacy_figures("merge", "visit 1")
+    with Image.open(canonical) as im:
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text("Shuck-QA", im.info["Shuck-Display"])
+        for path in (old, earlier):
+            path.parent.mkdir(parents=True)
+            im.save(path, pnginfo=metadata)
+    canonical.write_bytes(original)
+    unknown = old.parent / "absolute_visit 1.png"
+    unknown.write_bytes(original)
+    summary = qa.parent / "proc/shuck_pipeline_summary.json"
+    summary.write_text(json.dumps({"qa_files": ["../qa/spectral-plots/" + earlier.name]}))
+    protected = _hashes([summary, earlier, unknown, *qa.rglob("*.json")])
+    page = qa / "science/visit 1.html"
+    generate_report(plan)
+    assert "refreshed/merge_visit%201.png" in page.read_text()
+    assert old.exists() and canonical.read_bytes() == original
+    generate_report(plan, refresh_plots=True)
+    assert canonical.read_bytes() == expected and not old.exists()
+    assert 'href="../diagnostics/merge/merge_visit%201.png">PNG</a>' in page.read_text()
+    assert 'href="../diagnostics/merge/refreshed/' not in page.read_text()
+    assert 'href="../spectral-plots/' not in page.read_text()
+    assert protected == _hashes(protected)
+
+
+def test_obsolete_full_range_removed_only_for_generated_plots(archive):
+    plan, qa, _ = archive
+    generate_report(plan, new_reduction=True)
+    full = qa / "diagnostics/merge/full"
+    merged = full / "merge_visit 1.png"
+    other = full / "absolute_visit 1.png"
+    assert merged.is_file() and other.is_file()
+    other.write_bytes((full.parent / merged.name).read_bytes())
+    protected = _hashes([other])
+    for filename, tables in [("merged", ["SPECTRUM"]), ("corrected", ["ORDER402", "ORDER403"])]:
+        with fits.open(qa.parent / f"proc/visit 1.{filename}.fits", mode="update") as hdus:
+            for name in tables:
+                hdus[name].data["FLUX"][:] = 1e-14
+    generate_report(plan, refresh_plots=True)
+    assert not merged.exists() and _hashes(protected) == protected
+    assert "Full-range PNG" not in (qa / "science/visit 1.html").read_text()
+
+
+def test_unrecognized_destination_preserved_on_refresh(archive):
+    plan, qa, _ = archive
+    path = qa / "diagnostics/merge/merge_visit 1.png"
+    Image.new("RGB", (10, 10), "red").save(path)
+    old = QAPaths(qa).legacy_figures("merge", "visit 1")[0]
+    old.parent.mkdir()
+    old.symlink_to(path)
+    before = _hashes([path, path.with_suffix(".json")])
+    generate_report(plan, refresh_plots=True)
+    assert _hashes(before) == before and old.is_symlink()
+    assert "Retained unrecognized PNG" in (qa / "science/visit 1.html").read_text()
+
+
+def test_absolute_signature_is_independent_of_display(archive):
+    plan, qa, _ = archive
+    generate_report(plan, refresh_plots=True)
+    path = qa / "diagnostics/merge/absolute_visit 1.png"
+    sidecar = path.with_suffix(".json")
+    saved = _hashes([path, sidecar])
+    with Image.open(path) as image:
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Shuck-QA", "another measurement")
+        info.add_text("Shuck-Display", image.info["Shuck-Display"])
+        image.copy().save(path, pnginfo=info)
+    generate_report(plan)
+    page = (qa / "science/visit 1.html").read_text()
+    assert "Outdated absolute figure" in page and "absolute_visit%201.json" in page
+    assert 'href="../diagnostics/merge/absolute_visit%201.png"' not in page
+    generate_report(plan, refresh_plots=True)
+    assert _hashes(saved) == saved
 
 
 @pytest.mark.skipif(not os.getenv("SHUCK_QA_BROWSER"), reason="set SHUCK_QA_BROWSER=chrome")
@@ -246,6 +354,48 @@ def test_browser_offline_controls(archive, tmp_path):
 
         def click(section, name):
             page.locator("#" + section).get_by_role("button", name=name, exact=True).click()
+
+        # Record the actual text painted into the downloaded canvas, including its legend.
+        page.evaluate("""() => {
+            const paint = CanvasRenderingContext2D.prototype.fillText;
+            const save = HTMLCanvasElement.prototype.toBlob;
+            CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+                (this.canvas.labels ??= []).push(text);
+                return paint.call(this, text, ...args);
+            };
+            HTMLCanvasElement.prototype.toBlob = function (...args) {
+                window.exportLabels = this.labels;
+                return save.apply(this, args);
+            };
+        }""")
+
+        def check_export(section, graph, legend):
+            state = """g=>[g.layout.xaxis.range,g.layout.yaxis.range,g.layout.yaxis2?.visible,
+                          g.data.map(t=>t.visible),g.clientWidth,g.clientHeight]"""
+            before = graph.evaluate(state)
+            snapshot = graph.evaluate("""g=>Plotly.toImage(g,{
+                format:"png", scale:2, width:g.clientWidth, height:g.clientHeight
+            })""")
+            heading = page.locator(f"#{section} .view-heading > *").all_text_contents()
+            assert "Star <&> · J3" in heading[0]
+            assert "2026-04-28 · 1 exposure · 60.0 s · Airmass 1.230" in heading[1]
+            assert ("S/N " in heading[1]) == (section == "merged")
+            with page.expect_download() as export:
+                click(section, "Export PNG")
+            assert page.evaluate("window.exportLabels") == [*heading, *legend]
+            assert graph.evaluate(state) == before
+            with Image.open(export.value.path()) as image:
+                assert image.format == "PNG"
+                plot = Image.open(io.BytesIO(base64.b64decode(snapshot.split(",")[1])))
+                offset = image.height - plot.height
+                assert image.width == plot.width and offset > 0
+                assert image.crop((0, 0, image.width, offset)).convert("L").getextrema()[0] < 100
+                # Every pixel below the heading must match the visible Plotly view.
+                actual = image.crop((0, offset, image.width, image.height))
+                assert (
+                    ImageChops.difference(actual.convert("RGB"), plot.convert("RGB")).getbbox()
+                    is None
+                )
 
         # Hover a real native pixel and compare the on-screen, rounded values.
         def hover(graph, i):
@@ -294,6 +444,9 @@ def test_browser_offline_controls(archive, tmp_path):
         assert g.evaluate("g=>g.layout.yaxis.range") == default
         click("merged", "Uncertainty")
         assert g.evaluate("g=>g.data[1].visible") is False
+        g.evaluate("""g=>Plotly.relayout(g, {"xaxis.range":[1.28,1.29],
+                         "yaxis.range":[9e-15,1.1e-14]}).then(()=>true)""")
+        check_export("merged", g, ["Flux density", "S/N"])
         page.locator("#absolute").scroll_into_view_if_needed()
         page.wait_for_selector("#absolute .interactive")
         a = page.locator("#absolute .spectrum")
@@ -301,12 +454,10 @@ def test_browser_offline_controls(archive, tmp_path):
         assert a.evaluate("g=>g.data[1].visible") is False
         page.locator("#absolute .orders button").last.click(modifiers=["Shift"])
         assert a.evaluate("g=>g.data.filter(t=>t.visible).map(t=>t.name)") == ["403", "403"]
+        check_export("absolute", a, ["Order 403"])
         click("absolute", "Largest mismatch")
         assert a.evaluate("g=>g.data.every(t=>t.visible)")
-        with page.expect_download() as export:
-            click("absolute", "Export PNG")
-        with Image.open(export.value.path()) as image:
-            assert image.format == "PNG"
+        check_export("absolute", a, ["Merged", "Order 402", "Order 403"])
         assert not errors
         nojs = browser.new_page(offline=True, java_script_enabled=False)
         nojs.goto(url)

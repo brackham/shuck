@@ -35,10 +35,10 @@ from shuck.qa_orders import (
     transmission_windows,
 )
 from shuck.qa_paths import diagnostic_pair
-from shuck.qa_science_plots import absolute_plot, continuum_plot, exposure_plot
+from shuck.qa_science_plots import continuum_plot, exposure_plot
 from shuck.qa_spectral import FLUX_UNIT
 from shuck.report_data import Diagnostic
-from shuck.report_plots import read_merged, read_orders
+from shuck.report_plots import read_orders, write_plot
 from shuck.resources import spextool_root
 
 STAGE = {
@@ -233,13 +233,8 @@ def _calculate(night, group, standard, kind, image, signature):
         m["flags"] = modulation_flags(m, group.id)
         continuum_plot(orders, m, group, image, signature)
         return m
-    m = overlap_agreement(orders, bounds)
-    merged = None
-    merged_path = proc / f"{group.id}.merged.fits"
-    if merged_path.is_file():
-        merged = read_merged(merged_path, group)
-    absolute_plot(orders, merged, m, group, image, signature)
-    return m
+    # The spectral display writer draws the comparison once, using the saved metrics.
+    return overlap_agreement(orders, bounds)
 
 
 def _saved_diagnostic(sidecar, png, signature):
@@ -272,13 +267,12 @@ def select_scientific_diagnostics(night, *, refresh):
             try:
                 standard = night.groups.get(group.standard)
                 provenance, signature = _provenance(night, group, standard, kind)
-                # Preserve the original absolute comparison. A separate display companion
-                # uses these exact measurements when only the plotting policy changes.
+                # A missing or outdated comparison image never invalidates current measurements.
                 data = None
                 if not refresh or kind == "absolute":
                     try:
                         data = _saved_diagnostic(
-                            sidecar, None if kind == "assessment" else png, signature
+                            sidecar, None if kind in ("assessment", "absolute") else png, signature
                         )
                     except (KeyError, ValueError, OSError, TypeError):
                         if not refresh:
@@ -295,8 +289,8 @@ def select_scientific_diagnostics(night, *, refresh):
                         staged.write_text(
                             json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8"
                         )
-                        if kind != "assessment":
-                            image.replace(png)
+                        if kind not in ("assessment", "absolute"):
+                            write_plot(png, image)
                         if not sidecar.is_file() or staged.read_bytes() != sidecar.read_bytes():
                             staged.replace(sidecar)
                 group.scientific[kind] = Diagnostic(png, sidecar, data)

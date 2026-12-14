@@ -14,7 +14,9 @@ from astropy.io import fits
 from PIL import Image
 
 from shuck.merge import MergedSpectrum
+from shuck.provenance import combined_inputs
 from shuck.qa import draw_combination, draw_telluric
+from shuck.qa_paths import write_report_file
 from shuck.qa_spectral import FLUX_UNIT
 
 
@@ -67,13 +69,21 @@ def read_merged(path, group):
 
 
 def _redraw(sources, stage, group, output, signature, standard):
-    metadata = {"Shuck-QA": signature}
+    metadata = {"Shuck-Display": signature}
     with fits.open(sources[0], memmap=False) as hdus:
         if stage == "telluric":
             with (
                 fits.open(sources[1], memmap=False) as corr,
                 fits.open(sources[2], memmap=False) as std,
             ):
+                metrics = group.diagnostics[stage].metrics
+                if (
+                    metrics.get("science_group", group.id) != group.id
+                    or metrics.get("standard_group", standard.id) != standard.id
+                ):
+                    raise ValueError("telluric sidecar identifies different groups")
+                if hdus[0].header.get("SCIGRP", group.id) != group.id:
+                    raise ValueError("corrected FITS identifies a different science group")
                 if hdus[0].header.get("STDGRP", standard.id) != standard.id:
                     raise ValueError("corrected FITS records a different standard group")
                 histories = [
@@ -101,6 +111,13 @@ def _redraw(sources, stage, group, output, signature, standard):
                     png_metadata=metadata,
                 )
         elif stage == "combination":
+            header = hdus[0].header
+            inputs = [name for name, _ in combined_inputs(header)]
+            recorded = group.diagnostics[stage].metrics.get("input_files")
+            if header.get("COMBID", group.id) != group.id or (
+                inputs and recorded and inputs != recorded
+            ):
+                raise ValueError("combined FITS and QA identify different inputs")
             orders = read_orders(hdus)
             if not orders:
                 raise ValueError("no combined order tables")
@@ -113,8 +130,94 @@ def _redraw(sources, stage, group, output, signature, standard):
             )
 
 
+def _table_signature(group, stage, sources, standard):
+    """Also recognizes merge companions written before the interactive viewers."""
+    inputs = [
+        asdict(group.combined_obs if stage == "combination" else group.obs),
+        [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in sources],
+        standard.obs.target if standard else None,
+        group.diagnostics[stage].metrics.get("overlap_ranges_micron"),
+    ]
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+
+def png_info(path):
+    if not path.is_file() or path.resolve() != path:
+        return {}
+    with Image.open(path) as image:
+        return image.info
+
+
+def write_plot(path, staged):
+    """Replace only a Shuck display or a Matplotlib original with its sidecar."""
+    if path.is_file():
+        info = png_info(path)
+        original = path.with_suffix(".json").is_file() and info.get("Software", "").startswith(
+            "Matplotlib"
+        )
+        if not (original or info.get("Shuck-Display") or info.get("Shuck-QA")):
+            raise ValueError(f"Retained unrecognized PNG at {path}")
+    write_report_file(path, staged.read_bytes())
+
+
+def retire_png(night, path):
+    """Never change run records or remove files explicitly listed in a legacy manifest."""
+    relative = path.relative_to(night.qa)
+    entries = night.summary.get("qa_files", [])
+    if not isinstance(entries, list) or any(
+        Path(entry).parts[-len(relative.parts) :] == relative.parts
+        for entry in entries
+        if isinstance(entry, str)
+    ):
+        night.issues.append(f"Retained manifest entry {relative}.")
+        return
+    if path.resolve() != path:
+        raise ValueError(f"Retained symlink at {relative}")
+    path.unlink()
+    if not any(path.parent.iterdir()):
+        path.parent.rmdir()
+
+
+def select_png(night, group, kind, diag, signature, *, refreshed):
+    """Prefer the signed current PNG, then a verified old copy, then an original."""
+    info = png_info(diag.png)
+    stamp = info.get("Shuck-Display")
+    mismatched = kind == "absolute" and info.get("Shuck-QA") != diag.metrics["signature"]
+    if (stamp and stamp != signature) or (info and mismatched):
+        diag.display_png = None
+        group.issues.append(f"Outdated {kind} figure. Try --refresh-plots.")
+        stamp = None
+    elif stamp == signature:
+        diag.display_png = diag.png
+        if not refreshed:
+            return
+    for old in night.paths.legacy_figures(kind, group.id):
+        if not old.is_file():
+            continue
+        try:
+            legacy = png_info(old)
+            matches = legacy.get("Shuck-QA") == signature
+            if not matches and kind == "merge":
+                matches = legacy.get("Shuck-QA") == _table_signature(
+                    group,
+                    kind,
+                    [night.proc / f"{group.id}.merged.fits"],
+                    night.groups.get(group.standard),
+                )
+            if not matches or "Shuck-Range" in legacy:
+                if refreshed:
+                    group.issues.append(f"Retained unverified plot {old.relative_to(night.qa)}.")
+            elif refreshed and stamp == signature:
+                retire_png(night, old)
+            elif stamp != signature:
+                diag.display_png = old
+                return
+        except (OSError, ValueError) as exc:
+            group.issues.append(f"Retained legacy plot {old.name}: {exc}")
+
+
 def select_spectral_plots(night, *, refresh):
-    """Select companion figures only while their inputs and heading metadata match."""
+    """Update the canonical combination and telluric plots from the saved spectra."""
     for group in night.groups.values():
         for stage, suffix in (
             ("combination", "combined"),
@@ -124,11 +227,7 @@ def select_spectral_plots(night, *, refresh):
                 continue
             diag = group.diagnostics[stage]
             source = night.proc / f"{group.id}.{suffix}.fits"
-            output = night.paths.refreshed(stage, group.id)
-            if not refresh and not output.exists():
-                output = night.paths.legacy_plots / output.name
-            directory = output.parent
-            if not source.is_file() or (not refresh and not output.is_file()):
+            if not source.is_file():
                 continue
             sources = [source]
             standard = night.groups.get(group.standard)
@@ -140,22 +239,13 @@ def select_spectral_plots(night, *, refresh):
                 )
                 if not all(p.is_file() for p in sources):
                     continue
-            inputs = [
-                asdict(group.combined_obs if stage == "combination" else group.obs),
-                [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in sources],
-                standard.obs.target if standard else None,
-                diag.metrics.get("overlap_ranges_micron"),
-            ]
-            signature = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+            signature = _table_signature(group, stage, sources, standard)
             try:
                 if refresh:
-                    directory.mkdir(parents=True, exist_ok=True)
-                    with TemporaryDirectory(dir=directory) as tmp:
-                        image = Path(tmp) / output.name
+                    with TemporaryDirectory() as tmp:
+                        image = Path(tmp) / diag.png.name
                         _redraw(sources, stage, group, image, signature, standard)
-                        image.replace(output)
-                with Image.open(output) as image:
-                    if image.info.get("Shuck-QA") == signature:
-                        diag.refreshed_png = output
+                        write_plot(diag.png, image)
+                select_png(night, group, stage, diag, signature, refreshed=refresh)
             except (ValueError, OSError, KeyError, TypeError) as exc:
-                group.issues.append(f"Could not load {stage} companion plot: {exc}")
+                group.issues.append(f"Could not load {stage} plot: {exc}")

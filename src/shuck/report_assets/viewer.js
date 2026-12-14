@@ -69,6 +69,86 @@
     return node;
   }
 
+  // Compose off the page. Plotly snapshots the live axes, domains and trace
+  // visibility without changing the layout or reflowing the viewer.
+  async function exportPNG(graph, data) {
+    const scale = 2;
+    const legend = graph.data.filter(t =>
+      t.mode === "lines" && t.visible !== false && t.visible !== "legendonly"
+    ).map(t => ({
+      label: /^\d+$/.test(t.name) ? "Order " + t.name : t.name,
+      color: t.line.color
+    }));
+    const plot = new Image();
+    plot.src = await Plotly.toImage(graph, {
+      format: "png", scale, width: graph.clientWidth, height: graph.clientHeight
+    });
+    await plot.decode();
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    const width = plot.naturalWidth / scale;
+    const margin = 18, available = width - 2 * margin;
+    const rows = [];
+    let y = margin;
+    function heading(text, font, height, color) {
+      if (!text) return;
+      ctx.font = font;
+      let line = "";
+      for (const word of text.split(" ")) {
+        if (line && ctx.measureText(line + " " + word).width > available) {
+          rows.push({line, font, y, color});
+          y += height;
+          line = "";
+        }
+        line += (line ? " " : "") + word;
+      }
+      rows.push({line, font, y, color});
+      y += height;
+    }
+    heading(data.title, "600 17px system-ui", 25, "#1d303b");
+    heading(data.subtitle, "14px system-ui", 21, "#476170");
+    const keyFont = "12px system-ui";
+    ctx.font = keyFont;
+    let x = margin;
+    y += 4;
+    for (const item of legend) {
+      const size = 24 + ctx.measureText(item.label).width;
+      if (x > margin && x + size > width - margin) {
+        x = margin;
+        y += 19;
+      }
+      Object.assign(item, {x, y});
+      x += size + 16;
+    }
+    const offset = (y + (legend.length ? 19 : 0)) * scale;
+    canvas.width = plot.naturalWidth;
+    canvas.height = plot.naturalHeight + offset;
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, canvas.width, offset);
+    ctx.drawImage(plot, 0, offset);
+    ctx.scale(scale, scale);
+    ctx.textBaseline = "top";
+    for (const row of rows) {
+      ctx.font = row.font;
+      ctx.fillStyle = row.color;
+      ctx.fillText(row.line, margin, row.y, available);
+    }
+    ctx.font = keyFont;
+    for (const item of legend) {
+      ctx.fillStyle = item.color;
+      ctx.fillRect(item.x, item.y + 6, 18, 3);
+      ctx.fillStyle = "#1d303b";
+      ctx.fillText(item.label, item.x + 24, item.y);
+    }
+    canvas.toBlob(blob => {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = data.title.replace(/[^\w-]+/g, "_") + ".png";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    }, "image/png");
+  }
+
   // Expand an overlap on its own scale. Only the display limits change.
   function overlapRange(traces, [lo, hi], fallback) {
     const samples = [];
@@ -271,8 +351,7 @@
       });
       toggle.setAttribute("aria-pressed", true);
     }
-    button(controls, "Export PNG", () => Plotly.downloadImage(graph,
-      {format: "png", filename: data.title.replace(/[^\w-]+/g, "_"), scale: 2}));
+    button(controls, "Export PNG", () => exportPNG(graph, data));
     add(controls, "span", data.note, "axis-note");
     figure.prepend(panel);
     panel.classList.remove("pending");

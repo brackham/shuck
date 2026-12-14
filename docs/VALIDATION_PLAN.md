@@ -205,6 +205,30 @@ measurement sidecar before and after refreshing. The 34 comparisons agreed acros
 994,360 native samples. A separate SHA-256 comparison covers raw and scientific
 FITS files.
 
+### Current PNGs and exports
+
+On disposable copies, verify the legacy display signatures against each reduction's
+own products and headings. Check combined FITS membership and scale order, telluric
+science and standard IDs, merged order lists, wavelength endpoints and sample counts,
+and the absolute comparison's measurement signature. Compare the new PNG pixels to
+the verified display copies before refreshing the observing directories. Repeat both
+the refresh and the ordinary build and compare file lists and SHA-256 digests.
+
+The four reductions had 83 matching copies across 32 combined spectra, 17 telluric
+corrections, 17 merges and 17 order comparisons. The replacement figures matched
+pixel for pixel. The four reports now have 374 current figures and 34 full-range
+figures. All 4,308 relative references, including fragments and viewer scripts,
+and 604 run manifest paths resolved. SHA-256 checks found no changes to the
+995 FITS files, 391 QA measurement files or four run summaries. Repeated
+regeneration gave identical file lists and contents.
+
+In offline Chrome, compare viewer screenshots at the same viewport before and
+after the change. The two viewers for each of HAT-P-12 J3, TOI-3884 Kgas and
+the two WASP-80 Kgas reductions were pixel-identical. Check the downloaded
+title, subtitle and visible trace key. Compare the image below the heading to
+a Plotly snapshot at the same dimensions after zooming and hiding uncertainty,
+isolating one order and selecting a measured overlap.
+
 ### Choice of display limits
 
 Tested ranges on the 260428 HAT-P-12 J3 merge are expressed in units of the
@@ -244,22 +268,23 @@ slope of HAT-P-12, WASP-80 J3 and both TOI-3884 modes.
 
 ### Local performance
 
-The following are single-workstation measurements, with sizes in MiB.
-Before reflects the actual archive, including any pre-existing refreshed plots.
+The following are single-workstation measurements, with sizes in MiB. The three
+sizes give the archive before interactive QA, the first viewer build with duplicate
+PNGs, and the current build with one default PNG per diagnostic.
 Timings are in-process wall seconds for a full QA plot refresh and the subsequent
-plain report build. Baselines used disposable copies. Final measurements used
-the observing directories. Filesystem caching and concurrent workloads vary.
+plain report build before and after introducing the viewers. Baselines used
+disposable copies. Filesystem caching and concurrent workloads vary.
 
-| Reduction | QA before → after | Interactive directory | Refresh before → after (s) | Plain before → after (s) |
+| Reduction | QA before → viewers → current | Interactive directory | Refresh before → viewers (s) | Plain before → viewers (s) |
 | --- | ---: | ---: | ---: | ---: |
-| 260406 | 32.49 → 49.62 | 7.68 | 29.75 → 34.52 | 0.15 → 0.28 |
-| 260427 production | 79.79 → 100.79 | 10.04 | 52.87 → 69.11 | 0.43 → 0.46 |
-| 260427 reference | 46.25 → 67.04 | 10.04 | 52.25 → 50.40 | 0.33 → 0.29 |
-| 260428 | 28.28 → 46.42 | 5.31 | 29.26 → 29.28 | 0.21 → 0.22 |
+| 260406 | 32.49 → 49.62 → 41.92 | 7.68 | 29.75 → 34.52 | 0.15 → 0.28 |
+| 260427 production | 79.79 → 100.79 → 90.49 | 10.04 | 52.87 → 69.11 | 0.43 → 0.46 |
+| 260427 reference | 46.25 → 67.04 → 56.96 | 10.04 | 52.25 → 50.40 | 0.33 → 0.29 |
+| 260428 | 28.28 → 46.42 → 40.59 | 5.31 | 29.26 → 29.28 | 0.21 → 0.22 |
 
 The single Plotly asset costs 4.63 MiB per report. Native payloads are
 0.65–1.03 MiB per merge and 0.82–1.33 MiB for the additional orders.
-The rest of the increase includes refreshed and full-range PNGs.
+Consolidation saved about 34 MiB across the four reports.
 
 For the browser check use headless Chrome, offline, at 1440 × 1000. Measure
 navigation through the load event (median of four visits), then time each

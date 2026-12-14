@@ -11,7 +11,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from astropy.io import fits
-from PIL import Image
 
 from shuck.provenance import combined_inputs
 from shuck.qa_paths import (
@@ -178,8 +177,7 @@ class Organization:
 
     def updated_entries(self):
         # Preserve order and membership, including historic absolute paths from
-        # before a night directory was moved. Match flat files and companion plots
-        # separately because both can have the same basename.
+        # before a night directory was moved. Only flat entries move here.
         moved = {
             src.relative_to(self.paths.root): manifest_path(dst, self.summary)
             for src, dst in self.moves.items()
@@ -187,9 +185,7 @@ class Organization:
         result = []
         for entry in self.entries:
             p = Path(entry)
-            if p.parent.name == self.paths.legacy_plots.name:
-                name = Path(p.parent.name) / p.name
-            elif p.parent.name == self.paths.root.name or basename(entry):
+            if p.parent.name == self.paths.root.name or basename(entry):
                 name = Path(p.name)
             else:
                 result.append(entry)
@@ -279,22 +275,9 @@ def plan_organization(control):
             continue
         pairs.append([(p, Path(f"{dest}{p.suffix}")) for p in files])
     legacy = paths.legacy_plots
-    if legacy.is_dir() and not legacy.is_symlink():
-        for src in sorted(legacy.iterdir()):
-            stage, _, key = src.stem.partition("_")
-            if (
-                src.is_file()
-                and src.suffix == ".png"
-                and stage in SPECTRAL_STAGES
-                and basename(key)
-            ):
-                try:
-                    with Image.open(src) as image:
-                        if image.info.get("Shuck-QA"):
-                            pairs.append([(src, paths.refreshed(stage, key))])
-                            continue
-                except (OSError, ValueError):
-                    pass
-            plan.messages.append(f"Unrecognized; retained: {legacy.name}/{src.name}")
+    if legacy.is_dir() and not legacy.is_symlink() and any(legacy.iterdir()):
+        plan.messages.append(
+            f"Retained {legacy.name}/. Use --refresh-plots to consolidate verified PNGs."
+        )
     plan.schedule(pairs)
     return plan

@@ -66,13 +66,12 @@ class Diagnostic:
     png: Path
     json: Path
     metrics: dict
-    refreshed_png: Path | None = None
+    display_png: Path | None = field(init=False)
     full_png: Path | None = None
     viewer: Viewer | None = None
 
-    @property
-    def display_png(self):
-        return self.refreshed_png or self.png
+    def __post_init__(self):
+        self.display_png = self.png if self.png.is_file() else None
 
     @classmethod
     def read(cls, paths, stage, key, issues, group=None):
@@ -218,6 +217,22 @@ def _exposure(night, raw_dir, log, name, scale, group):
     )
 
 
+def check_spectral_products(night, group):
+    """Report availability after the final figures have been selected or refreshed."""
+    suffixes = {"merge": "merged", "combination": "combined", "telluric": "corrected"}
+    for stage, diag in group.diagnostics.items():
+        product = night.proc / f"{group.id}.{suffixes[stage]}.fits"
+        if not product.is_file():
+            group.issues.append(f"{stage.capitalize()} FITS unavailable.")
+        elif any(
+            p and p.is_file() and p.stat().st_mtime < product.stat().st_mtime
+            for p in (diag.display_png, diag.json)
+        ):
+            group.issues.append(f"{stage.capitalize()} QA predates the FITS product.")
+        if not diag.display_png:
+            group.issues.append(f"{stage.capitalize()} QA figure unavailable.")
+
+
 def _group(night, frames, raw_dir, log):
     first = frames[0]
     key, role = first.comb_id, first.frametype
@@ -313,18 +328,6 @@ def _group(night, frames, raw_dir, log):
         issues.append(f"Δairmass (standard − science) {delta:+.3f}.")
     if merged.get("STDBGF"):
         issues.append(f"{merged['STDBGF']} standard exposures used reference sky fallback.")
-    suffixes = {"merge": "merged", "combination": "combined", "telluric": "corrected"}
-    for stage, diag in diagnostics.items():
-        product = night.proc / f"{key}.{suffixes[stage]}.fits"
-        if not product.is_file():
-            issues.append(f"{stage.capitalize()} FITS unavailable.")
-        elif any(
-            p.is_file() and p.stat().st_mtime < product.stat().st_mtime
-            for p in (diag.png, diag.json)
-        ):
-            issues.append(f"{stage.capitalize()} QA predates the FITS product.")
-        if not diag.png.is_file():
-            issues.append(f"{stage.capitalize()} QA figure unavailable.")
     calibs = sorted({r.calib for r in frames if r.calib and (not known or r.filename in members)})
     return Group(
         id=key,

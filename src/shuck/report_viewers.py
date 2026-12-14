@@ -12,7 +12,6 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 from astropy.io import fits
-from PIL import Image
 
 from shuck.qa import draw_merge
 from shuck.qa_orders import clear_pixels, valid
@@ -28,7 +27,14 @@ from shuck.qa_spectral import (
     spectral_view,
 )
 from shuck.report_data import Viewer
-from shuck.report_plots import read_merged, read_orders
+from shuck.report_plots import (
+    png_info,
+    read_merged,
+    read_orders,
+    retire_png,
+    select_png,
+    write_plot,
+)
 
 VIEWER_VERSION = 1
 ASSETS = Path(__file__).with_name("report_assets")
@@ -126,23 +132,18 @@ def _source(path):
     return path.name, stat.st_size, stat.st_mtime_ns, _digest(path.read_bytes())
 
 
-def _static(paths, group, kind, diagnostic, signature, refresh, merged, orders):
-    output = paths.spectral(kind, group.id, "refreshed", "png")
-    full = paths.spectral(kind, group.id, "full", "png")
-    if refresh:
-        for directory in (output.parent, full.parent):
-            if directory.resolve() != directory:
-                raise ValueError("spectral diagnostic directory follows a symlink")
-            directory.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=output.parent) as tmp:
-            default = Path(tmp) / output.name
+def _static(night, group, kind, diagnostic, signature, build, merged, orders):
+    full = night.paths.spectral(kind, group.id, "full", "png")
+    if build:
+        with TemporaryDirectory() as tmp:
+            default = Path(tmp) / diagnostic.png.name
             expanded = Path(tmp) / "full.png"
             if kind == "merge":
                 draw_merge(
                     merged,
                     default,
                     group.obs,
-                    png_metadata={"Shuck-QA": signature},
+                    png_metadata={"Shuck-Display": signature},
                     full_path=expanded,
                 )
             else:
@@ -152,21 +153,26 @@ def _static(paths, group, kind, diagnostic, signature, refresh, merged, orders):
                     diagnostic.metrics,
                     group,
                     default,
-                    signature,
+                    diagnostic.metrics["signature"],
+                    display=signature,
                     full_path=expanded,
                 )
-            default.replace(output)
+            write_plot(diagnostic.png, default)
             if expanded.exists():
-                expanded.replace(full)
-    for path in (output, full):
-        if path.is_file():
-            with Image.open(path) as im:
-                expanded = im.info.get("Shuck-Range") == "full"
-                if im.info.get("Shuck-QA") == signature and expanded == (path == full):
-                    if path == full:
-                        diagnostic.full_png = path
-                    else:
-                        diagnostic.refreshed_png = path
+                write_plot(full, expanded)
+            else:
+                old = png_info(full)
+                if old.get("Shuck-Range") == "full" and (
+                    old.get("Shuck-Display") or old.get("Shuck-QA")
+                ):
+                    retire_png(night, full)
+    select_png(night, group, kind, diagnostic, signature, refreshed=build)
+    info = png_info(full)
+    if (
+        info.get("Shuck-Range") == "full"
+        and info.get("Shuck-Display", info.get("Shuck-QA")) == signature
+    ):
+        diagnostic.full_png = full
 
 
 def select_viewers(night, *, refresh, new_reduction):
@@ -201,9 +207,11 @@ def select_viewers(night, *, refresh, new_reduction):
                     sources.append(_source(corrected))
                     if build:
                         with fits.open(corrected, memmap=False) as hdus:
+                            if hdus[0].header.get("SCIGRP", group.id) != group.id:
+                                raise ValueError("corrected FITS identifies another science group")
                             orders = read_orders(hdus, flux_unit=FLUX_UNIT)
                 static = _signature([kind, sources, asdict(group.obs), diag.metrics, settings])
-                _static(paths, group, kind, diag, static, refresh, merged, orders)
+                _static(night, group, kind, diag, static, build, merged, orders)
                 if not build and not script.is_file():
                     continue
                 if assets is None:

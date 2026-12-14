@@ -83,9 +83,12 @@ class QAPaths:
                 return pair
         return diagnostic_pair(prefixes[0])
 
-    def refreshed(self, stage, key):
-        prefix = self.prefix(stage, key)
-        return prefix.parent / "refreshed" / f"{prefix.name}.png"
+    def legacy_figures(self, kind, key):
+        """Old display-only copies. New plots use the PNG beside the measurements."""
+        stage = "merge" if kind == "absolute" else kind
+        directory = self.prefix(stage, key).parent
+        name = f"{kind}_{key}.png"
+        return directory / "refreshed" / name, self.legacy_plots / name
 
     def spectral(self, kind, key, directory, suffix):
         if kind not in ("absolute", "merge") or not basename(key):

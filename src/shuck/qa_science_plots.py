@@ -14,10 +14,14 @@ FLUX = "Flux density (erg s⁻¹ cm⁻² Å⁻¹)"
 COLORS = ("#295f87", "#c46727", "#537940", "#a45482")
 
 
-def _finish(fig, group, title, subtitle, output, signature, *, view=None, full_path=None):
+def _finish(
+    fig, group, title, subtitle, output, signature, *, view=None, full_path=None, display=None
+):
     try:
         _heading(fig, group.obs.target, group.obs.mode, title, subtitle)
         info = {"Shuck-QA": signature}
+        if display is not None:
+            info["Shuck-Display"] = display
         if view is None:
             fig.savefig(output, dpi=155, metadata=info)
         else:
@@ -120,7 +124,7 @@ def exposure_plot(rows, flags, group, output, signature):
     _finish(fig, group, "Exposure quality", subtitle, output, signature)
 
 
-def absolute_plot(orders, merged, metrics, group, output, signature, *, full_path=None):
+def absolute_plot(orders, merged, metrics, group, output, signature, *, display, full_path=None):
     """Compare absolute xtellcor orders and the mc_mergespec result at native resolution."""
     fig, axes = plt.subplots(
         3, 1, figsize=(12, 9.5), layout="constrained", gridspec_kw={"height_ratios": [1.5, 1, 1]}
@@ -197,6 +201,7 @@ def absolute_plot(orders, merged, metrics, group, output, signature, *, full_pat
         signature,
         view=view,
         full_path=full_path,
+        display=display,
     )
 
 

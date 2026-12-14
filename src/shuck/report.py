@@ -12,7 +12,7 @@ from urllib.parse import quote
 from shuck.control import FrameType
 from shuck.qa_metadata import fmt, order_median
 from shuck.qa_paths import CATEGORIES, write_report_file
-from shuck.report_data import background_counts, collect, model_assets
+from shuck.report_data import background_counts, check_spectral_products, collect, model_assets
 from shuck.report_plots import select_spectral_plots
 from shuck.report_science import select_scientific_diagnostics
 from shuck.report_viewers import select_viewers
@@ -124,14 +124,10 @@ def _viewer_script(night, path):
 def figure(page, diagnostic, title):
     d = diagnostic
     caption = []
-    if d.display_png.is_file():
+    if d.display_png:
         href = url(page, d.display_png)
         picture = f'<a href="{href}"><img loading="lazy" src="{href}" alt="{e(title)}"></a>'
-        caption.append(
-            link(page, d.display_png, "Refreshed PNG" if d.refreshed_png else "Full-resolution PNG")
-        )
-        if d.refreshed_png and d.png.is_file():
-            caption.append(link(page, d.png, "Original PNG"))
+        caption.append(link(page, d.display_png, "PNG"))
     else:
         picture = "<p>Figure unavailable.</p>"
     attrs = ""
@@ -166,7 +162,7 @@ def _gallery(night, group):
         obs, d = exp.obs, exp.diagnostic
         identifier = f'<a href="#exp-{i}">{e(label)}</a>'
         if d.png.is_file():
-            identifier += "<small>" + link(path, d.png, "Full PNG") + "</small>"
+            identifier += "<small>" + link(path, d.png, "PNG") + "</small>"
         rows.append(
             (
                 identifier,
@@ -525,7 +521,7 @@ def _group_page(night, group):
         for sci in night.groups.values():
             if sci.standard == g.id and sci.role == FrameType.SCIENCE:
                 body += "<p>" + group_link(night, path, sci.id)
-                if sci.diagnostics["telluric"].display_png.is_file():
+                if sci.diagnostics["telluric"].display_png:
                     body += " · " + link(
                         path,
                         sci.diagnostics["telluric"].display_png,
@@ -936,6 +932,7 @@ def generate_report(control, *, refresh_plots=False, new_reduction=False) -> Pat
         write_report_file(night.paths.asset(filename), source.read_bytes())
     select_viewers(night, refresh=refresh_plots, new_reduction=new_reduction)
     for group in night.groups.values():
+        check_spectral_products(night, group)
         _standalone(night, group, build=refresh_plots or new_reduction)
         _group_page(night, group)
     for cal in control.calibrations:
