@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -19,6 +20,8 @@ from shuck.io import write_fits_observation_log
 from shuck.pipeline import run_pipeline
 from shuck.qa_organize import plan_organization
 from shuck.report import generate_report
+from shuck.setup_report import control_notes, render_markdown, render_terminal
+from shuck.setup_summary import build_setup_summary
 
 STAGES = ("calibrate", "extract", "combine", "telluric", "merge")
 
@@ -27,7 +30,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="shuck")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    setup = subparsers.add_parser("setup", help="Generate an editable .shuck control file.")
+    setup = subparsers.add_parser(
+        "setup", help="Generate a .shuck plan and Markdown and JSON night summaries."
+    )
     setup.add_argument(
         "directory",
         metavar="DIRECTORY",
@@ -122,39 +127,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.command == "setup":
         try:
-            result = build_setup_control(
-                args.directory,
-                output_path=args.output,
-                overrides_path=args.overrides,
-            )
-        except (ControlFileError, OSError, ValueError) as exception:
+            _setup(args)
+        except (OSError, ValueError) as exception:
             print(f"shuck: error: {exception}", file=sys.stderr)
             return 2
-        output_path = result.output_path
-        reviewed_default_rerun = args.output is None and result.proposed_overrides is None
-        if output_path.exists() and not args.overwrite and not reviewed_default_rerun:
-            print(f"shuck: error: output file already exists: {output_path}", file=sys.stderr)
-            return 2
-        try:
-            write_control_file(result.control, output_path, review_notes=result.review_notes)
-            if result.proposed_overrides is not None:
-                with result.overrides_path.open("x", encoding="utf-8") as stream:
-                    stream.write(result.proposed_overrides)
-            if args.write_log:
-                log_path = result.night_directory / f"{result.night_directory.name}.obslog.csv"
-                write_fits_observation_log(
-                    result.raw_directory, log_path, annotations=result.log_annotations()
-                )
-        except OSError as exception:
-            print(f"shuck: error: {exception}", file=sys.stderr)
-            return 2
-        print(f"Wrote {output_path}")
-        if result.proposed_overrides is not None:
-            print(f"Wrote override template {result.overrides_path}")
-        if args.write_log:
-            print(f"Wrote {log_path}")
-        if result.review_notes:
-            print(f"Review required: {len(result.review_notes)} note(s) are recorded in the file.")
         return 0
 
     control = _preflight_control(
@@ -177,6 +153,53 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     print(f"shuck: error: command {args.command!r} is not implemented yet", file=sys.stderr)
     return 2
+
+
+def _setup(args: argparse.Namespace) -> None:
+    result = build_setup_control(
+        args.directory,
+        output_path=args.output,
+        overrides_path=args.overrides,
+    )
+    output_path = result.output_path
+    reviewed_default_rerun = args.output is None and result.proposed_overrides is None
+    if output_path.exists() and not args.overwrite and not reviewed_default_rerun:
+        raise ControlFileError(f"output file already exists: {output_path}")
+    summary = build_setup_summary(result)
+    paths = {key: result.night_directory / name for key, name in summary["files"].items()}
+    reports = [paths["markdown"], paths["json"]]
+    if args.write_log:
+        reports.append(paths["obslog"])
+    # Check for collisions before touching an existing plan or observer rules.
+    for path in reports:
+        if (
+            path.is_symlink()
+            or (path.exists() and (not path.is_file() or path.stat().st_nlink > 1))
+            or path.resolve() in {output_path.resolve(), result.overrides_path.resolve()}
+        ):
+            raise ControlFileError(f"Unsafe or conflicting setup report path: {path}")
+    markdown = render_markdown(summary)
+    structured = json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False)
+    write_control_file(
+        result.control,
+        output_path,
+        review_notes=control_notes(summary),
+        review_required=bool(summary["counts"]["decisions"]),
+    )
+    if result.proposed_overrides is not None:
+        with result.overrides_path.open("x", encoding="utf-8") as stream:
+            stream.write(result.proposed_overrides)
+    if args.write_log:
+        write_fits_observation_log(
+            result.raw_directory, paths["obslog"], annotations=result.log_annotations()
+        )
+    paths["markdown"].write_text(markdown, encoding="utf-8")
+    paths["json"].write_text(structured + "\n", encoding="utf-8")
+    print(render_terminal(summary))
+    for path in (output_path, *reports):
+        print(f"Wrote {path}")
+    action = "Wrote override template" if result.proposed_overrides is not None else "Read"
+    print(f"{action} {result.overrides_path}")
 
 
 def shuckit_main(argv: Sequence[str] | None = None) -> int:

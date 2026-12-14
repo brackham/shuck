@@ -10,6 +10,8 @@ import pytest
 
 from shuck.control import FrameType, RawFrameKind, build_setup_control, parse_control_file
 from shuck.io import FITS_SUFFIXES
+from shuck.setup_report import render_markdown
+from shuck.setup_summary import build_setup_summary
 
 
 @pytest.mark.regression
@@ -80,8 +82,26 @@ def test_setup_inventory(tmp_path, night, science, standards, sky, exclusion):
         )
         assert arc.header.object_name == "HIP190367" and arc.kind is RawFrameKind.ARC_OFF
 
+    draft = build_setup_summary(first)
+    assert draft["counts"]["b_beam"] == sky
+    assert draft["counts"]["unresolved_roles"] == 0
+    assert draft["counts"]["decisions"] == {"260406": 3, "260427": 8, "260428": 4}[night]
+    assert sorted(i for c in draft["concerns"] for i in c["note_indices"]) == list(
+        range(len(first.review_notes))
+    )
+    if night == "260428":
+        assert {c["scope"] for c in draft["concerns"] if c["category"] == "telluric"} == {
+            "HATP12_J3",
+            "WASP_80_J3",
+        }
+        assert "arc_off" in render_markdown(draft)
+        assert draft["calibrations"][1]["arc_off"] == [arc.header.path.name]
+        assert [d["id"] for d in draft["darks"] if d["used"]] == ["D10", "D11", "D12"]
+
     first.overrides_path.write_text(first.proposed_overrides)
-    assert build_setup_control(scratch).control == first.control
+    rerun = build_setup_control(scratch)
+    assert rerun.control == first.control
+    assert build_setup_summary(rerun) == draft
     first.overrides_path.write_bytes(rules.read_bytes())
     resolved = build_setup_control(scratch)
     # The two production plans opted into on_slit separately from setup.
@@ -98,3 +118,30 @@ def test_setup_inventory(tmp_path, night, science, standards, sky, exclusion):
     )
     assert first.overrides_path.read_bytes() == rules.read_bytes()
     assert resolved == build_setup_control(raw)
+    summary = build_setup_summary(resolved)
+    assert summary["counts"]["blocks"] == {"260406": 8, "260427": 11, "260428": 6}[night]
+    assert summary["counts"]["decisions"] == int(night == "260406")
+    assert sum(p["active"] for p in summary["products"]) == science
+    assert sum(p["active"] for p in summary["standards"]) == standards
+    cuts = [r for r in summary["exposures"].values() if r["exclusion"] == "exclusion"]
+    if exclusion:
+        assert len(cuts) == 1 and cuts[0]["filename"].endswith(exclusion)
+        assert cuts[0]["filename"] in render_markdown(summary)
+    else:
+        assert not cuts
+    for item in summary["products"] + summary["standards"]:
+        group = [r for r in reviewed.data if r.comb_id == item["comb_id"]]
+        assert item["files"] == [r.filename for r in group]
+        if night != "260406" and group[0].frametype is FrameType.SCIENCE:
+            (assignment,) = item["assignments"]["telluric_group"]
+            assert assignment["value"] == group[0].telluric_group
+            assert assignment["source"] == f'[associations."{item["comb_id"]}"]'
+    if night == "260427":
+        hip = next(s for s in summary["standards"] if s["comb_id"] == "HIP190367_J3")
+        assert len(hip["blocks"]) == 2 and hip["active"] == 11
+        k23 = next(p for p in summary["products"] if p["comb_id"] == "K2_3_Kgas")
+        assert k23["planned_s"] == pytest.approx(1374.7615)
+    if night == "260406":
+        assert any(c["category"] == "mixed_roles" for c in draft["concerns"])
+        assert not any(c["category"] == "mixed_roles" for c in summary["concerns"])
+        assert all(s["missing"] == ["bmag", "vmag", "rv_kms"] for s in summary["standards"])

@@ -36,7 +36,7 @@ and `qa/` directories as needed.
 
 ```bash
 shuck setup /path/to/night --write-log
-# Review/edit /path/to/night/night.overrides.toml.
+# Read night.setup.md, then edit night.overrides.toml in the night directory.
 shuck setup /path/to/night
 shuckit /path/to/night/night.shuck
 ```
@@ -44,13 +44,48 @@ shuckit /path/to/night/night.shuck
 Passing `/path/to/night/raw` to `shuck setup` is equivalent. Use `-o FILE.shuck` to override the
 default control-file path.
 
-Setup uses each exposure's `DATATYPE` for science or standard intent. Check the plan's
-review notes for conflicting or missing roles, mixed roles and identity discrepancies.
+### Review a proposed night
+
+Open `night.setup.md` after setup. Start with **Decisions requiring review**. An unresolved
+role defaults to `ignore` and can pass preflight. Check these files even if the terminal
+reports zero blocking decisions. Then compare the observing sequence with the proposed
+products. Several visits can feed one product. The plan uses only active A exposures.
+
+For example, the reviewed April 27 night gives this terminal overview.
+
+```text
+Setup 260427
+11 blocks · 5 science products (K2-3, K2-198, WASP-80)
+5 standard groups (HD_106965, HD_121968, HIP190367) · 2 complete calibration sets · 9 dark groups
+255 files · 75 active target/standard A · 76 ignored (75 routine B, 1 explicit, 0 unresolved roles, 0 invalid beams)
+0 decisions to review (0 blocking) · 22 informational summaries
+```
+
+The Markdown report shows how the observer's cut of K2-3 file 00014 affects the first visit.
+This excerpt uses the report's columns.
+
+| Visit/set | UTC | Span s | Target | Role | Mode | First–last | Files (A/B) | Active/cut | Recorded/planned s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| B01 | 09:48:28–10:54:49 | 3980 | K2-3 | science | Kgas | 00001.a–00030.a | 30 (15/15) | 14/1 | 2988.6/1374.8 |
+
+| Combination | Target | Mode | Visits | A | Planned s | Airmass | Cal | Dark | Telluric | Review |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| K2_3_Kgas | K2-3 | Kgas | B01 | 14 | 1374.8 | 1.467 | C01 | D07, D08 | HD_106965_Kgas (group) | — |
+
+Every successful setup refreshes the Markdown, the machine-readable `night.setup.json`
+with all original notes, and the `.shuck` reduction plan. Edit only `night.overrides.toml`
+to persist setup decisions. Setup uses each exposure's `DATATYPE` for science or standard intent.
 The first-run TOML is a commented template. Existing rules remain active, including
 suggestions saved by older releases. Review these before rerunning. A file role takes
 precedence over an object rule. Rerun with `--write-log` to refresh the CSV's
 `shuck_role`, `shuck_role_source` and final `shuck_frametype` alongside the original
-FITS cards. [Classification and overrides](docs/CONTROL_FILE_SPEC.md#observing-role-and-object-identity)
+FITS cards. [Reading the summary](docs/CONTROL_FILE_SPEC.md#observing-night-summary)
+· [Classification and overrides](docs/CONTROL_FILE_SPEC.md#observing-role-and-object-identity)
+
+For an external review, share the Markdown if appropriate for your data. It includes filenames,
+pointings and adopted stellar values. Ask the reviewer to flag uncertain identities and draft
+TOML using the exact file and group IDs, leaving unverified choices open. Check suggestions
+against your observing notes before applying them. Shuck works offline throughout.
 
 Individual stages are also available for development and inspection.
 
@@ -179,8 +214,7 @@ dark = "D02"
 
 File-level assignments take precedence over group defaults, then setup fills omitted fields using
 its usual proposals. Use file-level `comb_id` to split visits that need different standards. Rerun
-`shuck setup /path/to/night` and check the plan's review notes before reduction. An external
-assistant can draft the TOML from the CSV and plan for the observer to verify. See the
+`shuck setup /path/to/night` and check the refreshed report and plan before reduction. See the
 [full schema and worked example](docs/CONTROL_FILE_SPEC.md#worked-example).
 
 ## Current scope

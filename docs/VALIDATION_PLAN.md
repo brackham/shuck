@@ -106,6 +106,80 @@ retains 00014 and also matches when replayed with its own rules. Setup writes th
 `spextool` background for every night. The production 260427 and 260428 plans separately
 selected `on_slit`. This is the only settings difference.
 
+## Setup summaries
+
+Use the [private setup replay](#setup-classification) to check group membership, candidate
+lists, cuts, coverage of the original notes and unchanged-template reruns. The synthetic
+tests in `tests/unit/test_setup_summary.py` exercise missing metadata, date changes, gaps,
+mixed settings, override precedence, CLI outputs and immutability without private data.
+The summary uses [these visit rules](CONTROL_FILE_SPEC.md#visits-exposures-and-times).
+
+The development nights show why ITIME alone is a poor visit boundary. On 260427 the first
+K2-3 Kgas visit has ten 59.7722 s frames followed by twenty 119.5445 s frames at the same
+pointing label. HD_106965 changes both ITIME and NDR. Keeping configurations together lets
+the observer see the integration and dark choices for each visit. Within otherwise
+continuous runs the time left between frames after the preceding integration reached
+about 217 s on K2-3 and 278 s early in HIP190367 J3. The 300 s display threshold separates
+the longer interruptions of 390 s on TOI3884 J3 (260406) and 685 s later on HIP190367 J3
+(260427). Neither gap changes the combination ID. This threshold has no calibration or
+extraction significance.
+
+### Three-night comparison
+
+Replay `shuck setup NIGHT --write-log` from the merged classification baseline
+(`5b12d7c`) and this implementation in separate fresh temporary layouts. Link only raw
+FITS inputs, copy the original TOML for reviewed cases and omit it for automatic cases.
+The times are wall-clock medians of three runs per version and case on the same machine,
+alternating order between pairs. They include the log and all setup writes, excluding
+Python imports, fixture preparation, preflight and verification. I/O varies between runs.
+These measurements do not establish a speed change.
+
+| Night | Rules | Original notes | Concerns | Decisions (blocking) | Info | Blocks | Products | CSV bytes | Markdown bytes | Seconds before → after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 260406 | Automatic | 46 | 15 | 3 (2) | 12 | 9 | 5 | 219968 | 10571 | 3.63 → 4.42 |
+| 260406 | Reviewed | 47 | 14 | 1 (1) | 13 | 8 | 4 | 219966 | 9966 | 4.91 → 4.14 |
+| 260427 | Automatic | 124 | 21 | 8 (5) | 13 | 11 | 5 | 255179 | 12014 | 3.09 → 3.06 |
+| 260427 | Reviewed | 127 | 22 | 0 (0) | 22 | 11 | 5 | 255061 | 12065 | 4.76 → 4.36 |
+| 260428 | Automatic | 34 | 11 | 4 (3) | 7 | 6 | 3 | 180984 | 8205 | 2.30 → 2.34 |
+| 260428 | Reviewed | 40 | 12 | 0 (0) | 12 | 6 | 3 | 180940 | 8241 | 2.54 → 2.57 |
+
+Original counts include every setup review line, including a few messages already grouped
+by identity. Concerns equal decisions plus information, including a routine B summary per
+affected visit. The terminal and Markdown roll those B counts up for the night. Decisions
+include advisory checks of candidate stellar data. Blocking counts use full `shuckit`
+requirements. One missing-metadata decision can correspond to three validation errors.
+
+- **260406.** The draft shows HD_106965 in both roles and nine active same-label science
+  assignments requiring review. The object rule restores the intended standard role, and
+  the file rule excludes 00030. One remaining decision covers three missing stellar
+  values. The isolated flat 00105 remains incomplete.
+- **260427.** The old terminal count rose from 124 to 127 after review. The new draft
+  groups 47 unresolved rows into five choices and identifies three stars needing values
+  if selected. Reviewed rules resolve all five groups and exclude 00014. The K2-3 active
+  count drops from 15 to 14 and its planned integration from 1494.306 to 1374.7615 s.
+  The two HIP190367 J3 visits contribute 9 and 2 active files to one standard group.
+- **260428, held out until the report design was fixed.** HATP12 appears in J3 and Kgas,
+  HD129653 in Kgas and J3, then WASP-80 and HIP190367 in J3. The two J3 science groups
+  need decisions for seven and two A files. HATP12 Kgas uses HD129653 automatically,
+  making its parameters required. The reviewed J3 choices are HD129653 and HIP190367
+  respectively. C01 and C02 are complete. Three of twelve dark groups are used (D10–D12).
+  Arc-off 00062.b retains `OBJECT=HIP190367` and appears in C02 with its lamp evidence.
+
+All six replays matched the baseline CSV and control settings and tables byte for byte
+after excluding control comments. Every original message appears verbatim in JSON with
+exactly one concern reference (418 messages across the six plans). Reruns reproduced
+both reports byte for byte. Expanding the Markdown filename keys recovered the ordered
+visit members for every night. Independent sums from the CSV matched all recorded and
+planned totals exactly. The largest absolute difference in mean airmass was 2.22 × 10⁻¹⁶.
+Source file sizes and modification times were unchanged. No numerical reduction was run.
+
+The Markdown alone identifies the mixed roles, candidate IDs, group assignments and
+exact file keys needed to draft overrides. It cannot establish which exposure failed
+scientifically, whether a label is a catalog alias, or whether an adopted velocity
+is measured. Consult the CSV for individual pointing changes (e.g. around K2-3 file
+00014), the observing notes and saved QA for quality cuts, and the TOML comments for
+stellar assumptions.
+
 ## Comparison sequence
 
 1. Raw MEF reading and detector-corrected image/variance/mask.

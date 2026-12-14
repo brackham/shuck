@@ -19,6 +19,8 @@ Format version 1 uses this portable directory layout:
 ├── qa/
 ├── <NIGHT>.shuck
 ├── <NIGHT>.overrides.toml
+├── <NIGHT>.setup.md
+├── <NIGHT>.setup.json
 └── <NIGHT>.obslog.csv       # only with --write-log
 ```
 
@@ -35,6 +37,99 @@ left untouched and is not an authoritative setup input in format version 1.
 The HTML report uses the configured `qa_dir/index.html` and the explicit `comb_id`,
 `telluric_group` and per-frame `calib` associations in this file. Generating a report adds
 no required control keys. [Night QA report](PIPELINE_SPEC.md#night-qa-report)
+
+## Observing-night summary
+
+Run `shuck setup . --write-log` in the night directory. Open `<NIGHT>.setup.md` to review the
+draft. Make corrections in `<NIGHT>.overrides.toml`, then rerun setup. Both summary files
+always stay at the night root, including with `-o` or `--overrides`. They describe the last
+successful setup, so check the paths at the end of the report when using alternate plans.
+Only `--write-log` refreshes the CSV. No summary is read as configuration.
+
+### Visits, exposures and times
+
+- Each block (`B01`, `B02`, …) describes a contiguous visit. A change of adopted name, role,
+  mode or recorded slit starts a new block. Calibration and dark frames interrupt visits and
+  appear separately. Unknown roles are visible as ambiguous blocks. A/B nods, pointing
+  offsets, file labels, combination IDs and changes of ITIME, NDR or coadds do not split
+  a visit. The report counts each configuration in the visit.
+- Explicit cuts retain the visit context of the applicable object role or underlying header
+  classification where known. The file's final `ignore` still wins. File membership and
+  scientific associations come directly from the plan. Multiple visits can contribute to
+  one `comb_id`, and a single visit can contribute to several through file rules.
+- The usual order is `MJD_OBS`. UTC uses `DATE_OBS` with `TIME_OBS`, falling back to
+  `MJD_OBS`. If some MJDs are missing, complete UTC starts can restore chronology for the
+  display only. Otherwise the report marks natural filename order as uncertain. Control
+  generation and the CSV retain their original ordering rules.
+- A gap greater than 300 s between consecutive starts **after subtracting the preceding
+  ITIME × coadds** starts a new visit. Both starts and that integration must be available.
+  This display convention can split a long pause or miss a short reacquisition. It makes
+  no inference about the purpose of an interruption. The [validation examples](VALIDATION_PLAN.md#setup-summaries)
+  explain the choice.
+- Span measures first to last exposure **start** in UTC, including any intervening overhead.
+  A single timestamped frame has zero span. Integrated seconds sum ITIME × coadds per file.
+  Recorded time includes B beams and cuts. Planned time counts only active science or
+  standard A frames, including rows that still need associations. NDR never multiplies time.
+- Block airmass uses every observed member. Product and standard means use active members.
+  Each exposure has equal weight. A missing required input makes the corresponding total,
+  mean or range unavailable (dash in Markdown, `null` in JSON). Coordinates show the first
+  available TCS RA/Dec pair (hour angle and degrees), which may include a nod offset.
+  The CSV retains all original pointings and detector metadata.
+
+### Decisions and evidence
+
+Review in the following order.
+
+1. Check unknown roles, invalid beams, missing identities and labels used in both roles.
+   An ambiguous role or invalid target beam falls back to `ignore` and can pass preflight.
+   Recover the intended exposure with the applicable [classification rules](#observing-role-and-object-identity).
+   A role correction alone cannot repair an invalid header beam. Explicit cuts and routine
+   B exclusions are informational. A beam mismatch in the filename does not change BEAM.
+2. Check active groups against calibration sets, exact dark configurations and compatible
+   standard IDs. Unmarked assignments are automatic and recomputed on rerun. File and
+   group annotations identify persistent rules. If membership changes, recheck all IDs.
+   Candidates have no rank. A missing match is distinct from an unused set. Small dark
+   groups and incomplete sequences are informational unless a required input is missing.
+3. Verify stellar values for each adopted identity. Missing values for a referenced
+   standard block `shuckit`, `telluric` and `merge`. The earlier stage commands defer
+   those placeholders. A possible candidate's missing values are advisory until selected.
+   Values supplied in TOML are observer choices and can include assumptions.
+
+**Blocking** describes known failures of full reduction preflight, including missing active
+group IDs, required associations and referenced stellar values. **Review** identifies
+advisory decisions. Both count toward decisions to review. **Info** includes applied or
+superseded rules, routine exclusions, metadata disagreements and other diagnostics. The
+report groups equivalent concerns by visit, group, stellar identity or exact rule, retaining
+distinct configurations or conflicting evidence. One stellar decision can cover three
+parameters in multiple modes. Counts refer to decisions, not the number of validation
+messages. Setup still stops on invalid explicit references. Preflight remains authoritative.
+
+For external review, the Markdown gives the sequence, exact group keys and a compact
+filename key for visits. Use it to draft rules, then verify the choice of standards,
+identities and exclusions yourself. Check the CSV for per-exposure pointing, airmass or
+configuration changes, duplicate header cards, or ambiguous detector and lamp evidence.
+Review TOML comments for the provenance of assumed stellar values. The report does not
+assess exposure quality or resolve catalog aliases.
+
+### JSON schema version 1
+
+`<NIGHT>.setup.json` is a UTF-8 object with `schema_version = 1`. All views use
+`build_setup_summary(result)` from `shuck.setup_summary`. Times are ISO UTC starts and
+fields ending in `_s` are seconds. Filenames are exact raw basenames. Lists of files
+retain both endpoints. IDs for visits and concerns are local to a particular draft.
+
+| Fields | Meaning |
+| --- | --- |
+| `night`, `files`, `order`, `counts` | Night label, paths relative to the night (including the optional log location), ordering source and shared totals |
+| `sequence`, `blocks` | Interleaved visit references and calibration/dark runs, plus visit evidence, boundary, member files, configurations, timing and assignments |
+| `products`, `standards` | Active combination groups, contributing blocks, per-field assignments with counts and sources, compatible candidates for science, adopted and missing parameters and reverse associations for standards |
+| `calibrations`, `darks` | Members, usage and dependent groups. Incomplete calibration sequences have no assigned ID |
+| `exposures` | Map keyed by filename with the five CSV annotations, header intent and selected metadata, block, exclusion reason, plan fields, sources and applied rule keys |
+| `concerns`, `review_notes` | Category, status, scope, affected files, candidates, rule and zero-based `note_indices` into the original messages. Additional plan checks can have no original note |
+
+The CLI writes a consolidated index in control comments. The complete exposure-level
+diagnostic text remains in JSON and the Python `SetupResult.review_notes` property.
+See the [terminal and Markdown example](../README.md#review-a-proposed-night).
 
 ## Setup overrides and observing log
 
@@ -181,10 +276,9 @@ for the observed reliability of these fields.
 ### Worked example
 
 Run `shuck setup night --write-log`. In the illustrative J3 night below, the initial plan lists
-two standard groups, `HD_100_J3` and `Old_Pointing_J3`. Use the CSV to inspect the observing
-sequence and the `.shuck` tables to get exact IDs and member filenames. An observer can give those
-two files to an external assistant to draft TOML, then verify the inferred identities, standard
-metadata, and intended pairings before saving the rules. These example values are fictional.
+two standard groups, `HD_100_J3` and `Old_Pointing_J3`. Use `night.setup.md` to inspect the
+sequence and copy exact IDs and filenames. Check the disputed pointing against the raw
+cards in `night.obslog.csv` before correcting the identity. These example values are fictional.
 
 ```toml
 [objects."HD_100"]
