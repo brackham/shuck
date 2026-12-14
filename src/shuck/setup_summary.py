@@ -5,11 +5,8 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter, defaultdict
-from datetime import UTC, datetime
 from itertools import groupby
 from math import fsum
-
-from astropy.time import Time
 
 from shuck.control import (
     ASSOCIATION_FIELDS,
@@ -18,39 +15,10 @@ from shuck.control import (
     Placeholder,
     SetupResult,
 )
-from shuck.io import RawFrameHeader
-from shuck.qa_metadata import integration, number
+from shuck.qa_metadata import number
+from shuck.setup_visits import CAL_ROLES, elapsed
 
-# A display convention only. Do not use this threshold for reduction membership.
-VISIT_GAP_SECONDS = 300
-TARGET_ROLES = ("science", "standard")
-CAL_ROLES = ("flat", "arc_on", "arc_off")
 PARAMETERS = ("bmag", "vmag", "rv_kms")
-
-
-def _utc(header: RawFrameHeader) -> str | None:
-    if header.date_obs and header.time_obs:
-        try:
-            stamp = datetime.fromisoformat(f"{header.date_obs}T{header.time_obs}")
-            if stamp.tzinfo:
-                stamp = stamp.astimezone(UTC).replace(tzinfo=None)
-            return stamp.isoformat()
-        except ValueError:
-            pass
-    if (mjd := number(header.mjd_obs)) is not None:
-        try:
-            return Time(mjd, format="mjd", scale="utc").to_datetime().isoformat()
-        except (ValueError, OverflowError):
-            pass
-    return None
-
-
-def _elapsed(first, last):
-    if first and last:
-        seconds = (datetime.fromisoformat(last) - datetime.fromisoformat(first)).total_seconds()
-        if seconds >= 0:
-            return seconds
-    return None
 
 
 def _unique(values):
@@ -65,7 +33,7 @@ def _inventory(result):
             for name in note.files:
                 rules[name][note.field] = note.rule
 
-    exposures = {}
+    exposures = {key: dict(value) for key, value in result.observations.items()}
     for row, frame, original in zip(
         result.control.data, result.classifications, result.header_classifications, strict=True
     ):
@@ -81,7 +49,7 @@ def _inventory(result):
                 exclusion = "classification"
             else:
                 exclusion = "b_beam" if row.beam == "B" else "invalid_beam"
-        active = row.frametype in TARGET_ROLES
+        active = exposures[name]["active"]
         sources = {}
         if active:
             for key in ("comb_id", *ASSOCIATION_FIELDS):
@@ -90,49 +58,20 @@ def _inventory(result):
                 sources[key] = rules[name].get(key) or (
                     "automatic" if getattr(row, key) else "unresolved"
                 )
-        exposures[name] = dict(
+        exposures[name].update(
             **evidence,
-            filename=name,
-            utc=_utc(h),
-            mode=row.mode,
-            beam=row.beam,
-            slit=h.slit,
-            itime_s=number(h.itime),
-            ndr=h.ndr,
-            coadds=h.coadds,
-            seconds=integration(h.itime, h.coadds),
-            airmass=number(h.tcs_am),
-            ra=h.tcs_ra,
-            dec=h.tcs_dec,
             datatype=h.datatype,
-            object=h.object_name,
-            tcs_object=h.tcs_object_name,
             header_role=original.kind.value.replace("-", "_"),
             header_evidence=original.frametype_source,
             reasons=list(original.reasons),
-            observing_role=frame.excluded_role.value if frame.excluded_role else role,
-            active=active,
             exclusion=exclusion,
-            comb_id=row.comb_id,
             calib=row.calib,
             dark=row.dark,
             telluric_group=row.telluric_group,
             sources=sources,
             rules=rules[name],
-            block=None,
         )
     return exposures
-
-
-def _boundary(previous, current):
-    for key in ("shuck_object", "observing_role", "mode", "slit"):
-        if current[key] != previous[key]:
-            return key
-    elapsed = _elapsed(previous["utc"], current["utc"])
-    if elapsed is not None and previous["seconds"] is not None:
-        if elapsed - previous["seconds"] > VISIT_GAP_SECONDS:
-            return "gap"
-    return None
 
 
 def _span(rows):
@@ -140,7 +79,7 @@ def _span(rows):
     return dict(
         first_utc=start,
         last_utc=end,
-        elapsed_s=_elapsed(start, end),
+        elapsed_s=elapsed(start, end),
         files=[r["filename"] for r in rows],
     )
 
@@ -174,7 +113,6 @@ def _block(block_id, reason, rows):
     active = [r for r in rows if r["active"]]
     configs = defaultdict(list)
     for r in rows:
-        r["block"] = block_id
         configs[r["itime_s"], r["ndr"], r["coadds"]].append(r)
     pointing = next((r for r in rows if r["ra"] and r["dec"]), first)
     return dict(
@@ -222,7 +160,7 @@ def _sequence(exposures, calibration_ids, dark_ids):
             return "calibration", calibration_ids.get(name)
         if name in dark_ids or r["shuck_frametype"] == "dark":
             return "dark", None
-        return "visit", None
+        return "visit", r["block"]
 
     for (activity, identifier), members in groupby(exposures.values(), key=kind):
         rows = list(members)
@@ -234,16 +172,24 @@ def _sequence(exposures, calibration_ids, dark_ids):
             )
             sequence.append(dict(kind=activity, ids=ids, **_span(rows)))
             continue
-        start = 0
-        reason = "start" if not sequence else "interruption"
-        for i in range(1, len(rows) + 1):
-            split = "end" if i == len(rows) else _boundary(rows[i - 1], rows[i])
-            if split:
-                block_id = f"B{len(blocks) + 1:02d}"
-                blocks.append(_block(block_id, reason, rows[start:i]))
-                sequence.append(dict(kind="block", id=block_id))
-                start, reason = i, split
+        blocks.append(_block(identifier, rows[0]["boundary"], rows))
+        sequence.append(dict(kind="block", id=identifier))
     return blocks, sequence
+
+
+def _decision(product, ranking):
+    assignments = product["assignments"]["telluric_group"]
+    selected = assignments[0]["value"] if all(a["value"] for a in assignments) else None
+    explicit = any(a["source"].startswith("[") for a in assignments)
+    if selected:
+        status = "explicit" if explicit else "automatic"
+    elif not ranking["candidates"]:
+        status = "unavailable"
+    elif ranking["recommendation"]:
+        status = "review"
+    else:
+        status = "unresolved"
+    return dict(**ranking, selected=selected, status=status)
 
 
 def _products(result, exposures):
@@ -266,9 +212,12 @@ def _products(result, exposures):
             **_airmass(rows),
             **_span(rows),
             assignments=_assignments(rows),
+            observations=result.matching.groups[group],
         )
         if first["shuck_role"] == "science":
-            item["candidates"] = list(result.standard_candidates.get(mode, ()))
+            ranking = result.matching.rankings[group]
+            item["candidates"] = sorted(c["comb_id"] for c in ranking["candidates"])
+            item["matching"] = _decision(item, ranking)
             products.append(item)
         else:
             star = stars[target]
@@ -420,7 +369,7 @@ def _collect_notes(result, exposures, calibration_ids, dark_ids, add):
                 )
                 message = f"No dark matches ITIME/NDR/coadds {config}."
             if category == "telluric":
-                message = "Set telluric_group. Setup " + message
+                message = "Set telluric_group. " + message[0].upper() + message[1:] + "."
             if category == "combination" and not r["shuck_object"]:
                 # One file identity correction also restores its automatic group.
                 category = "identity"
@@ -452,21 +401,6 @@ def _check_plan(exposures, products, standards, darks, calibration_ids, dark_ids
                 "Header classification conflicts with the assigned calibration or dark role.",
                 [name],
             )
-    for p in products:
-        # A sole same-label standard is deliberately withheld by setup. In the
-        # original notes this case is covered only by the mixed-role warning.
-        if len(p["candidates"]) == 1:
-            missing = [n for n in p["files"] if not exposures[n]["telluric_group"]]
-            if missing:
-                add(
-                    "telluric",
-                    "blocking",
-                    p["comb_id"],
-                    f"Check roles before pairing with same-label {p['candidates'][0]}. "
-                    "An explicit telluric_group is required.",
-                    missing,
-                    candidates=p["candidates"],
-                )
     unresolved_candidates = {
         candidate
         for p in products
@@ -498,14 +432,9 @@ def _check_plan(exposures, products, standards, darks, calibration_ids, dark_ids
 
 
 def build_setup_summary(result: SetupResult) -> dict:
-    """Build version 1 of the JSON-ready night summary from a single setup pass."""
+    """Build version 2 of the JSON-ready night summary from a single setup pass."""
     exposures = _inventory(result)
-    order = "MJD_OBS"
-    if any(f.header.mjd_obs is None for f in result.classifications):
-        order = "filename"
-        if all(r["utc"] for r in exposures.values()):
-            order = "UTC"
-            exposures = dict(sorted(exposures.items(), key=lambda pair: pair[1]["utc"]))
+    order = result.observing_order
     calibrations = _calibrations(result, exposures)
     darks = _darks(result, exposures)
     calibration_ids = {f: c["id"] for c in calibrations for f in c["files"]}
@@ -554,7 +483,8 @@ def build_setup_summary(result: SetupResult) -> dict:
         json=f"{night}.setup.json",
     )
     return dict(
-        schema_version=1,
+        schema_version=2,
+        matching_policy=result.matching.policy.describe(),
         night=night,
         files=files,
         counts=counts,

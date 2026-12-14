@@ -20,6 +20,8 @@ from shuck.io import (
     resolve_night_layout,
     scan_fits_headers,
 )
+from shuck.setup_matching import Matching, rank_standards
+from shuck.setup_visits import identity_key, observing_stream
 
 SUPPORTED_MODES = frozenset({"J3", "Kgas"})
 ASSOCIATION_FIELDS = ("calib", "dark", "telluric_group")
@@ -228,7 +230,18 @@ class SetupResult:
     proposed_overrides: str | None
     classifications: tuple[ClassifiedFrame, ...]
     header_classifications: tuple[ClassifiedFrame, ...]
-    standard_candidates: dict[str, tuple[str, ...]]
+    observing_order: str
+    observations: dict[str, dict]
+    matching: Matching
+
+    @property
+    def standard_candidates(self) -> dict[str, tuple[str, ...]]:
+        """Legacy mode inventory. See matching.rankings for per-science eligibility."""
+        by_mode = defaultdict(list)
+        for key, group in self.matching.groups.items():
+            if group["role"] == "standard" and group["mode"] in SUPPORTED_MODES:
+                by_mode[group["mode"]].append(key)
+        return {mode: tuple(sorted(keys)) for mode, keys in by_mode.items()}
 
     @property
     def review_notes(self) -> tuple[str, ...]:
@@ -635,8 +648,16 @@ def build_setup_control(
     darks = _build_dark_groups(classified, review_notes)
     standards = _build_standards(classified, overrides)
     target_ids = _build_target_ids(base_classified, classified)
-    data, standard_candidates = _apply_associations(
-        _build_data_rows(classified, target_ids, review_notes),
+    file_rules = {rule.filename: rule for rule in overrides.files}
+    rows = _apply_combination_overrides(
+        _build_data_rows(classified, target_ids, review_notes), file_rules, review_notes
+    )
+    order, observations = observing_stream(rows, classified)
+    matching = rank_standards(observations, SUPPORTED_MODES)
+    data = _apply_associations(
+        rows,
+        matching,
+        file_rules,
         base_classified,
         calibrations,
         calibration_positions,
@@ -669,7 +690,9 @@ def build_setup_control(
         control=control,
         notes=tuple(review_notes),
         header_classifications=base_classified,
-        standard_candidates=standard_candidates,
+        observing_order=order,
+        observations=observations,
+        matching=matching,
         night_directory=night_directory,
         raw_directory=raw_path,
         output_path=source_path,
@@ -817,7 +840,7 @@ def _classification_notes(frames: tuple[ClassifiedFrame, ...]) -> Iterable[Setup
             )
         elif role in {FrameType.SCIENCE, FrameType.STANDARD}:
             if frame.object_name:
-                key = _object_identity_key(frame.object_name)
+                key = identity_key(frame.object_name)
                 roles[key].add(role)
                 labels[key].add(frame.object_name)
                 files[key].append(filename)
@@ -902,7 +925,7 @@ def _identity_notes(frames: tuple[ClassifiedFrame, ...]) -> Iterable[SetupNote]:
             elif (
                 header.tcs_object_name
                 and _casefold(header.tcs_object_name) != "no_name"
-                and _object_identity_key(name) != _object_identity_key(header.tcs_object_name)
+                and identity_key(name) != identity_key(header.tcs_object_name)
             ):
                 yield _file_note(
                     "metadata",
@@ -911,7 +934,7 @@ def _identity_notes(frames: tuple[ClassifiedFrame, ...]) -> Iterable[SetupNote]:
                     "disagree. Retained OBJECT for review.",
                 )
         filename_object = filename["object"] if filename else None
-        if filename_object and _object_identity_key(name) != _object_identity_key(filename_object):
+        if filename_object and identity_key(name) != identity_key(filename_object):
             disagreements[(name, frame.object_source, filename_object)].append(header.path.name)
 
     for (name, source, filename_object), filenames in sorted(disagreements.items()):
@@ -930,10 +953,6 @@ def _filename_fields(filename: str) -> re.Match[str] | None:
         filename,
         flags=re.IGNORECASE,
     )
-
-
-def _object_identity_key(value: str) -> str:
-    return re.sub(r"[\s_-]", "", value.casefold())
 
 
 def _has_trusted_dark_signature(header: RawFrameHeader) -> bool:
@@ -1766,26 +1785,16 @@ def _apply_combination_overrides(
 
 def _apply_associations(
     rows: tuple[DataFrame, ...],
+    matching: Matching,
+    file_rules: Mapping[str, FileOverride],
     base_frames: tuple[ClassifiedFrame, ...],
     calibrations: tuple[CalibrationGroup, ...],
     calibration_positions: Mapping[str, float],
     darks: tuple[DarkGroup, ...],
     overrides: SetupOverrides,
     review_notes: list[SetupNote],
-) -> tuple[tuple[DataFrame, ...], dict[str, tuple[str, ...]]]:
-    file_rules = {rule.filename: rule for rule in overrides.files}
-    rows = _apply_combination_overrides(rows, file_rules, review_notes)
+) -> tuple[DataFrame, ...]:
     groups = _combination_groups(rows)
-    standard_ids: dict[str, list[str]] = defaultdict(list)
-    for group_id, members in groups.items():
-        modes = {
-            row.mode
-            for row in members
-            if row.frametype is FrameType.STANDARD and row.target and row.mode in SUPPORTED_MODES
-        }
-        for mode in modes:
-            standard_ids[mode].append(group_id)
-
     headers = {frame.header.path.name: frame.header for frame in base_frames}
     assigned = _explicit_associations(
         groups, overrides, file_rules, calibrations, darks, base_frames, review_notes
@@ -1834,32 +1843,36 @@ def _apply_associations(
             )
 
         telluric_group = explicit.telluric_group
-        if telluric_group is None and row.frametype is FrameType.SCIENCE:
-            candidates = standard_ids.get(row.mode, [])
-            if len(candidates) == 1:
-                # The mixed-role note requests review of this case. Never
-                # silently pair two roles of the same object with each other.
-                standard_target = groups[candidates[0]][0].target
-                if _object_identity_key(standard_target or "") != _object_identity_key(
-                    row.target or ""
-                ):
-                    telluric_group = candidates[0]
-            else:
-                choices = ", ".join(sorted(candidates))
-                detail = f"found {len(candidates)} standard groups for {row.mode}" + (
-                    f" ({choices})" if choices else ""
+        if row.frametype is FrameType.SCIENCE and row.comb_id:
+            ranking = matching.rankings[row.comb_id]
+            if problem := ranking["ineligible"].get(telluric_group):
+                raise ControlFileError(
+                    f"{row.filename} telluric_group={telluric_group!r} incompatible "
+                    f"with {row.comb_id}: {problem}"
                 )
+            telluric_group = telluric_group or ranking["automatic"]
+            if not telluric_group:
+                candidates = tuple(sorted(c["comb_id"] for c in ranking["candidates"]))
+                detail = ", ".join(ranking["review_reasons"])
+                if top := ranking["recommendation"]:
+                    detail = f"consider {top} ({detail})"
                 review_notes.append(
                     SetupNote(
                         "telluric",
                         f"{row.filename} ({row.comb_id}): telluric association is "
-                        f"unresolved; {detail}",
+                        f"unresolved. {detail}",
                         (row.filename,),
                         detail,
-                        candidates=tuple(sorted(candidates)),
+                        candidates=candidates,
                     )
                 )
         if row.comb_id is None:
+            if row.frametype is FrameType.SCIENCE:
+                review_notes.append(
+                    _file_note(
+                        "telluric", row.filename, "resolve the science group before matching"
+                    )
+                )
             review_notes.append(
                 _file_note("combination", row.filename, "no combination ID could be proposed")
             )
@@ -1876,7 +1889,7 @@ def _apply_associations(
                     tuple(row.filename for row in members),
                 )
             )
-    return tuple(resolved), {mode: tuple(sorted(ids)) for mode, ids in standard_ids.items()}
+    return tuple(resolved)
 
 
 def _nearest_calibrations(

@@ -59,11 +59,12 @@ Only `--write-log` refreshes the CSV. No summary is read as configuration.
   one `comb_id`, and a single visit can contribute to several through file rules.
 - The usual order is `MJD_OBS`. UTC uses `DATE_OBS` with `TIME_OBS`, falling back to
   `MJD_OBS`. If some MJDs are missing, complete UTC starts can restore chronology for the
-  display only. Otherwise the report marks natural filename order as uncertain. Control
-  generation and the CSV retain their original ordering rules.
+  visit report and telluric comparisons. Otherwise the report marks natural filename
+  order as uncertain. Calibration selection, control rows and the CSV retain their
+  original ordering rules.
 - A gap greater than 300 s between consecutive starts **after subtracting the preceding
   ITIME × coadds** starts a new visit. Both starts and that integration must be available.
-  This display convention can split a long pause or miss a short reacquisition. It makes
+  This visit convention can split a long pause or miss a short reacquisition. It makes
   no inference about the purpose of an interruption. The [validation examples](VALIDATION_PLAN.md#setup-summaries)
   explain the choice.
 - Span measures first to last exposure **start** in UTC, including any intervening overhead.
@@ -88,7 +89,8 @@ Review in the following order.
 2. Check active groups against calibration sets, exact dark configurations and compatible
    standard IDs. Unmarked assignments are automatic and recomputed on rerun. File and
    group annotations identify persistent rules. If membership changes, recheck all IDs.
-   Candidates have no rank. A missing match is distinct from an unused set. Small dark
+   Check [telluric rankings](#telluric-matching) before confirming a proposed standard.
+   A missing match is distinct from an unused set. Small dark
    groups and incomplete sequences are informational unless a required input is missing.
 3. Verify stellar values for each adopted identity. Missing values for a referenced
    standard block `shuckit`, `telluric` and `merge`. The earlier stage commands defer
@@ -111,9 +113,116 @@ configuration changes, duplicate header cards, or ambiguous detector and lamp ev
 Review TOML comments for the provenance of assumed stellar values. The report does not
 assess exposure quality or resolve catalog aliases.
 
-### JSON schema version 1
+### Telluric matching
 
-`<NIGHT>.setup.json` is a UTF-8 object with `schema_version = 1`. All views use
+For each final science `comb_id`, setup checks every active standard group. It uses the
+same visits as the sequence table but takes **only the group's active A files within
+each visit**. Neither an ignored outlier nor the B beam contributes to a mean. A group
+with no active members disappears. This calculation does not change roles or membership.
+
+**Eligibility.** Require iSHELL Spectrograph, the same supported mode (J3 or Kgas)
+and a common positive numeric slit width, consistent within each group and across the
+pair to 10⁻⁶ arcsec. Require a unique entry in the bundled iSHELL IP table (0.375,
+0.75 or 1.5 arcsec). Combination requires a single slit per group. Matching the two
+widths is a conservative setup rule to avoid dividing spectra of different resolution.
+Setup rejects incompatible explicit references too. Detector settings can differ.
+Each exposure still needs its own compatible calibration and exact dark configuration.
+B, V and RV are independent decisions about a standard identity. Missing values never
+exclude or downrank the group. No catalog lookup, spectral-type inference or S/N model
+enters this calculation.
+
+**Observational evidence.** The table shows whole-group quantities. Signs are standard
+minus science. The JSON also gives absolute differences and every visit pair.
+
+- Use the arithmetic mean and range of active `TCS_AM` values. Require finite values
+  ≥1 for matching. Also report a mean weighted by ITIME × coadds when complete. The
+  score follows the equal-exposure convention of combined spectra and QA. Integration
+  time alone cannot recover the wavelength-dependent combination weights.
+- Use arithmetic mean exposure starts, with full UTC dates as in [visit timing](#visits-exposures-and-times).
+  Report first and last starts and whether the standard precedes, follows or overlaps
+  the science span. The signed difference in minutes compares the means even when spans
+  overlap. Reject reversed chronology or a disagreement greater than 1 s between UTC
+  and MJD when both exist. This allows rounding of clocks to seconds. A missing
+  timestamp without a fallback invalidates the mean.
+- Parse sexagesimal TCS RA (hours, 0 to <24) and Dec (degrees) with colon or space
+  separators. Reject bare numbers with uncertain units. Astropy computes great-circle
+  distances, including across 0 h. As in saved QA, use the first active pointing if
+  every member lies within 1 arcmin of it. Missing or inconsistent positions give an
+  unknown separation. A matching normalized label, pointings within 1 arcmin across
+  groups, or `TCS_OBJ` in conflict with the adopted name calls for an identity check.
+  A filename disagreement remains visible in the original diagnostics. A filename
+  alone does not supersede consistent FITS labels and coordinates.
+
+**Ranking policy 1.** For science visit i and standard visit j, form the distance
+
+```text
+d(i,j) = |Δ airmass| / 0.10 + |Δ minutes| / 60 + 0.25 × separation_deg / 30
+score  = sum(n_i n_j d(i,j)) / sum(n_i n_j)
+```
+
+Here n counts active exposures. The average uses **all** visit pairs because the
+pipeline combines the entire standard group. Opposite signs cannot cancel before
+ranking. The closest visit alone could give an unrepresentative result. An individual
+science visit preference uses the same calculation restricted to that visit. Scores
+are dimensionless ordering aids. Their precision does not describe errors or
+probabilities. The table rounds after ranking, so use the JSON to check close results.
+
+**Scientific basis.** The [iSHELL observing manual, §§7–8](https://irtfweb.ifa.hawaii.edu/~ishell/iSHELL_observing_manual_20210827.pdf)
+describes observing an A0 V star and deriving the correction with the instrument
+profile. The [iSHELL Spextool manual, §6.2.1](https://irtf.ifa.hawaii.edu/research/dr_resources/ishell_spextoolmanual_v10jan2020.pdf#page=45)
+and Spextool 5.0.3 `xtellcor.pro` flag large atmospheric column differences at 0.1.
+[Vacca, Cushing & Rayner (2003), p. 397](https://irtfweb.ifa.hawaii.edu/~spex/Telluric.pdf#page=9)
+describe separations up to 30–60 minutes and 0.1 airmass under particularly stable,
+dry conditions. [Sameshima et al. (2018)](https://arxiv.org/abs/1805.00495) show the
+importance of time-variable water absorption at high resolution at 0.90–1.35 µm.
+Their tighter airmass matches and performance estimates do not establish Kgas accuracy.
+Use the outer scales as screening limits. Shorter intervals and smaller differences
+are preferable, especially in variable weather.
+
+Give these two normalized differences equal weight in the absence of a measured
+water-vapor history. Angular separation adds context about direction, but recorded
+celestial directions at different times cannot specify the traversed air. We use
+30° as a broad locality check and assign that interval one quarter of a primary
+term. Thus a full 30° advantage alone is comparable to 15 minutes or 0.025 airmass.
+These are Shuck judgment calls. No atmospheric coherence length or calibrated
+exchange rate is implied. See the [alternative policies and sensitivity checks](VALIDATION_PLAN.md#telluric-matching-in-setup).
+
+**Decision rules.**
+
+1. Rank complete, distinct-identity candidates by increasing score. Keep compatible
+   candidates with missing evidence or identity concerns visible without a score.
+   Any such candidate blocks automatic assignment. Scores within 10⁻¹² share rank
+   to accommodate floating-point roundoff. IDs order exact ties for display only.
+   A tied first place has no unique recommendation.
+2. Require the winning group's absolute differences and **each** of its visit pairs
+   to be within 0.10 airmass, 60 min and 30°. A sole candidate must also pass.
+   Earlier setup assigned any sole different-label candidate in the mode. Check for
+   new blanks when regenerating an older plan that relied on that default.
+3. With alternatives require a lead of at least 0.25, one secondary scale. The
+   winner must remain strictly ahead if any **one** weight is doubled or halved.
+   Also request review if a rival improves either primary mean absolute difference
+   by more than half its scale (0.05 or 30 min). These margins keep small leads,
+   weight-sensitive rankings and large trade-offs with the observer.
+4. Every science visit must independently support the same winner under these
+   preference checks. Inspect conflicting visits and consider separate combination
+   IDs. Use [file membership overrides](#worked-example) on all affected files,
+   including standard visits if needed. Setup never splits products by visit.
+5. Only **automatic** writes an inferred assignment. **Review** gives a unique
+   recommendation with reasons to confirm it. **Unresolved** means no unique
+   ranking choice, and **unavailable** means no compatible standard. Blank rows
+   stop preflight. **Explicit** uses file then group rules ahead of inference.
+   The table retains atmospheric cautions and shows competing recommendations
+   without reopening an assigned decision. Partial file rules still require one
+   consistent, populated standard across the entire science combination.
+
+The Markdown displays up to five candidates plus an adopted choice outside that
+set. The terminal summarizes open concerns. Check the observing log for suspicious
+pointings and inspect the saved QA after reduction for actual standard noise and
+residuals. A score cannot detect clouds, acquisition failures or a stellar mismatch.
+
+### JSON schema version 2
+
+`<NIGHT>.setup.json` is a UTF-8 object with `schema_version = 2`. All views use
 `build_setup_summary(result)` from `shuck.setup_summary`. Times are ISO UTC starts and
 fields ending in `_s` are seconds. Filenames are exact raw basenames. Lists of files
 retain both endpoints. IDs for visits and concerns are local to a particular draft.
@@ -121,11 +230,26 @@ retain both endpoints. IDs for visits and concerns are local to a particular dra
 | Fields | Meaning |
 | --- | --- |
 | `night`, `files`, `order`, `counts` | Night label, paths relative to the night (including the optional log location), ordering source and shared totals |
+| `matching_policy` | Score version, scales, weights, units, signs and review limits |
 | `sequence`, `blocks` | Interleaved visit references and calibration/dark runs, plus visit evidence, boundary, member files, configurations, timing and assignments |
 | `products`, `standards` | Active combination groups, contributing blocks, per-field assignments with counts and sources, compatible candidates for science, adopted and missing parameters and reverse associations for standards |
 | `calibrations`, `darks` | Members, usage and dependent groups. Incomplete calibration sequences have no assigned ID |
 | `exposures` | Map keyed by filename with the five CSV annotations, header intent and selected metadata, block, exclusion reason, plan fields, sources and applied rule keys |
 | `concerns`, `review_notes` | Category, status, scope, affected files, candidates, rule and zero-based `note_indices` into the original messages. Additional plan checks can have no original note |
+
+Version 2 retains the alphabetical `products[].candidates` ID lists, now filtered
+by compatibility. Both products and standards have `observations` with active
+measurements and a `visits` map keyed by block ID. `pointing_deg` is [RA, Dec].
+Join the standard by `comb_id` for its files, parameters, missing fields and source.
+Each product's `matching` contains the following fields.
+
+| Fields | Meaning |
+| --- | --- |
+| `ineligible`, `candidates` | Rejection reason by standard ID and ordered eligible records with group differences, issues, warnings, rank, `visit_pairs` and `per_visit` distances |
+| `distance` on a candidate | Mean absolute differences in airmass, minutes and degrees, normalized weighted `terms` in that order and total `score`. Unavailable quantities and unranked scores are null |
+| `recommendation`, `automatic`, `lead`, `review_reasons` | Best unique ID, ID passing automatic checks, gap to second place and reasons for withholding inference, all computed independently of explicit rules |
+| `visit_preferences`, `visit_conflict` | Each science visit's leader, lead and ambiguity reasons, and whether different visits favor different IDs |
+| `selected`, `status` | Actual complete assignment or null and decision state. Per-file and per-field sources stay in `exposures` and `assignments` |
 
 The CLI writes a consolidated index in control comments. The complete exposure-level
 diagnostic text remains in JSON and the Python `SetupResult.review_notes` property.
@@ -247,8 +371,8 @@ brightness, spectral type, proximity or sequence to guess intent.
 **Mixed roles.** If one label appears in both roles, setup reports it and retains the
 per-exposure evidence. Verify whether this was intentional. If file rules leave both roles
 in the same automatic group, the standard keeps `OBJECT_MODE` and science gets
-`OBJECT_MODE_science`. A single same-mode standard with the same normalized label requires
-an explicit telluric assignment. File-level membership and association overrides remain
+`OBJECT_MODE_science`. A standard with the same normalized label requires an
+explicit telluric assignment. File-level membership and association overrides remain
 available. If the recorded role was wrong throughout a visit, correct the affected files.
 Use an object rule only when its scope is appropriate.
 
