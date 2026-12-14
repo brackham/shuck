@@ -50,6 +50,11 @@ class RawFrameHeader:
     issues: tuple[str, ...] = ()
     tcs_object_name: str | None = None
     additional_datatypes: tuple[str, ...] = ()
+    date_obs: str | None = None
+    time_obs: str | None = None
+    tcs_am: str | None = None
+    tcs_ra: str | None = None
+    tcs_dec: str | None = None
 
 
 @dataclass(frozen=True)
@@ -270,6 +275,11 @@ def read_fits_header(path: str | Path) -> RawFrameHeader:
         calibration_mirror=_optional_value(header, "CALMIR", str),
         arc_stage=_optional_value(header, "ARLMPSTG", str),
         issues=tuple(issues),
+        date_obs=_optional_value(header, "DATE_OBS", str),
+        time_obs=_optional_value(header, "TIME_OBS", str),
+        tcs_am=_optional_value(header, "TCS_AM", str),
+        tcs_ra=_optional_value(header, "TCS_RA", str),
+        tcs_dec=_optional_value(header, "TCS_DEC", str),
     )
 
 

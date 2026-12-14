@@ -19,14 +19,19 @@ and never modifies raw FITS files. `--write-log` additionally creates the comple
 `<NIGHT>/<NIGHT>.obslog.csv`; any observatory `obslog.txt` remains untouched.
 
 1. `shuck setup NIGHT_DIRECTORY --write-log` (or use `NIGHT_DIRECTORY/raw`) generates the initial
-   `.shuck`, a comment-only override template, and the optional observing log with classification
-   evidence. Setup uses each exposure's `DATATYPE` to distinguish science and standards.
+   `.shuck`, a comment-only override template, the Markdown and JSON setup summaries, and
+   the optional observing log with classification evidence. Setup uses each exposure's
+   `DATATYPE` to distinguish science and standards.
    See [role and identity decisions](CONTROL_FILE_SPEC.md#observing-role-and-object-identity).
-2. The user reviews and edits `<NIGHT>.overrides.toml`. Classification and file-level
+2. Read [`<NIGHT>.setup.md`](CONTROL_FILE_SPEC.md#observing-night-summary) and edit
+   `<NIGHT>.overrides.toml`. Check unresolved ignored frames and mixed roles first. Then
+   check associations and stellar parameters. Classification and file-level
    combination membership establish the final groups. Group assignments and file exceptions
    record the user's choice of calibrations, darks, and standards.
 3. `shuck setup NIGHT_DIRECTORY` automatically reads the reviewed overrides and regenerates the
-   default `.shuck` plan without changing the override file.
+   default `.shuck` plan and both summaries without changing the override file. Repeat
+   `--write-log` to refresh CSV annotations. A report describes the setup draft at generation
+   time. Later edits to the plan and actual saved-product membership are outside its scope.
 4. `shuckit FILE.shuck` performs automatic validation and all stages below.
 
 In the generated plan, each raw exposure retains an explicit role: `flat`, `arc_on`, `arc_off`,
@@ -34,6 +39,12 @@ In the generated plan, each raw exposure retains an explicit role: `flat`, `arc_
 science and standard exposures; B-beam calibration frames remain calibration frames.
 
 Stage commands remain available independently for development and inspection.
+
+Setup describes chronological visits independently of combination membership. The summary
+uses the classified headers and final data rows already in memory. No setup output other
+than the control plan enters reduction. An advisory can identify a missing observation even
+when every active row passes preflight. See [the replay checks](VALIDATION_PLAN.md#setup-summaries)
+for the distinction between setup concerns and validation errors.
 
 Reduction commands recompute extraction products by default. For iterative downstream work,
 `--reuse-extractions` may be passed to `shuck extract`, `shuck combine`, `shuck telluric`,
