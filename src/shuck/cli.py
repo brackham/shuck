@@ -142,13 +142,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                     stream.write(result.proposed_overrides)
             if args.write_log:
                 log_path = result.night_directory / f"{result.night_directory.name}.obslog.csv"
-                write_fits_observation_log(result.raw_directory, log_path)
+                write_fits_observation_log(
+                    result.raw_directory, log_path, annotations=result.log_annotations()
+                )
         except OSError as exception:
             print(f"shuck: error: {exception}", file=sys.stderr)
             return 2
         print(f"Wrote {output_path}")
         if result.proposed_overrides is not None:
-            print(f"Wrote proposed overrides {result.overrides_path}")
+            print(f"Wrote override template {result.overrides_path}")
         if args.write_log:
             print(f"Wrote {log_path}")
         if result.review_notes:

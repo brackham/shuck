@@ -29,6 +29,83 @@ $SHUCK_REFERENCE_DATA/
 
 Regression tests should skip with an explicit message when the environment variable is unavailable.
 
+## Setup classification
+
+Run `pytest -m regression tests/regression/test_setup_reference.py` with
+`SHUCK_REFERENCE_DATA` pointing to the reviewed 260406 directory, alongside 260427
+and 260428. Each night needs its raw files, control file and override TOML. The test
+builds a temporary night with links to the raw files and copies the reviewed rules
+there. It compares the first plan, an unchanged-template rerun and a reviewed rerun.
+No reduction runs. See the [classification policy](CONTROL_FILE_SPEC.md#observing-role-and-object-identity).
+
+### Evidence from the inventories
+
+The [IRTF iSHELL observing manual](https://irtfweb.ifa.hawaii.edu/~ishell/iSHELL_observing_manual_20210827.pdf)
+describes the flat and ThAr macros (§4.5), separate target and standard observations,
+and Mirror darks (§7). The keyword interpretation below comes from inspecting all
+657 FITS headers and the reviewed plans. The manual describes the observing procedure
+without guaranteeing that a recorded role or name is current.
+
+- `DATATYPE` was the only explicit role field. `DTYPE_ID` is a counter, with values shared
+  between roles. The image extensions supplied no additional role evidence.
+- `OBJECT`, `TCS_OBJ` and the pointing label `LS_NAME` identify objects. Even matching
+  names can be stale. `IRAFNAME` matched the disk filename throughout, including six
+  HD_106965 standard exposures named K2-3 on 260427. On 260406 twelve TOI3884 exposures
+  used the filename label `fname`, and three files labeled TOI3884 recorded HD_106965.
+  The observer kept the HIP190367 header spelling despite a catalog discrepancy.
+- `XDTILT` identifies the mode and `BEAM` identifies the nod position. Both target roles
+  occurred in J3 and Kgas and on both beams. The dark sequences used Mirror with J1
+  and a dark filename. Five 260427 flats retained K2-3 with the QTH lamp on. On 260428
+  the B-beam arc 00062 retained HIP190367 with `DATATYPE=calibration`, the arc filename,
+  `ARG_LAMP=Off` and the arc stage in. Both the automatic and reviewed plans kept it
+  as `arc_off`.
+
+### Replay against the reviewed plans
+
+The comparison uses the setup code at `e7e8d22` and the revised setup on the same inventories.
+The policy used 260406 and 260427 for development. The independent 260428 replay followed
+rule selection. Counts use active A exposures in each reviewed plan. The separate exclusions
+are TOI3884 file 00030 on 260406 and K2-3 file 00014 on 260427. Neither exclusion is inferred.
+Role/identity notes include mixed-group conflicts and filename discrepancies, excluding beam,
+association, incomplete calibration and override-application messages.
+
+| Night | Files | First draft correct science / standard (both versions) | First draft wrong / unresolved (both) | Incorrect TOML rules before → after | Role/identity notes before → after | Role edits to generated TOML before → after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 260406 | 220 | 26 / 6 | 8 / 0 | 0 → 0 | 4 → 3 | 0 → 1 |
+| 260427 | 255 | 46 / 29 | 0 / 0 | 1 → 0 | 3 → 2 | 1 → 0 |
+| 260428 | 182 | 13 / 11 | 0 / 0 | 1 → 0 | 2 → 1 | 1 → 0 |
+
+Role edits count object rules to add, change or delete to recover the reviewed science
+and standard roles. This excludes quality cuts, stellar metadata and telluric pairings.
+The old code wrote active rules that first took effect on the next invocation.
+
+| Night | Correct science on unedited rerun | Correct standards before → after | Wrong roles before → after | Correct science / standard with reviewed rules |
+| --- | ---: | ---: | ---: | ---: |
+| 260406 | 26 | 14 → 6 | 0 → 8 | 26 / 14 |
+| 260427 | 46 | 13 → 29 | 16 → 0 | 46 / 29 |
+| 260428 | 13 | 8 → 11 | 3 → 0 | 13 / 11 |
+
+On 260406 eight reviewed Kgas standards had `DATATYPE=target`. Other exposures of
+HD_106965 had `DATATYPE=standard`. The old HD guess happened to agree with the observer.
+The new draft flags one mixed label, splits the two roles and leaves their same-label
+pairing blank. The existing object rule resolves all eight. The reviewed plan still
+contains three stellar parameter placeholders. It lists nine TOI3884 J3 exposures,
+while the archived combined FITS history uses three, omitting six early acquisitions.
+The table measures the reviewed setup plan.
+
+On 260427 and 260428 the old unedited rerun turned HIP190367 into science. The new
+draft and rerun agree. Multiple standards leave 47 and 9 draft science rows respectively
+without a unique telluric assignment (46 and 9 after exclusions). Stellar values and
+the observer's group assignments still come from the reviewed rules.
+
+All reviewed data rows, standard tables, calibration and dark groups, combination memberships
+and associations matched. The three inventories contain 42, 75 and 24 ignored target B
+beams, 3, 2 and 2 complete calibration sets and 12, 9 and 12 dark groups, respectively.
+The isolated flat 00105 on 260406 remains outside a complete set. The 260427 archive
+retains 00014 and also matches when replayed with its own rules. Setup writes the default
+`spextool` background for every night. The production 260427 and 260428 plans separately
+selected `on_slit`. This is the only settings difference.
+
 ## Comparison sequence
 
 1. Raw MEF reading and detector-corrected image/variance/mask.

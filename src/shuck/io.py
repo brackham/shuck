@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, time
 from numbers import Number
@@ -47,6 +48,8 @@ class RawFrameHeader:
     calibration_mirror: str | None
     arc_stage: str | None
     issues: tuple[str, ...] = ()
+    tcs_object_name: str | None = None
+    additional_datatypes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -235,19 +238,12 @@ def read_fits_header(path: str | Path) -> RawFrameHeader:
     header = fits.getheader(frame_path, ext=0)
     issues: list[str] = []
 
-    datatype = _optional_value(header, "DATATYPE", str)
-    # During iSHELL calibration exposures TCS_OBJ normally retains a science
-    # target while OBJECT identifies the lamp or dark role.  That is expected
-    # metadata, not an object-identity conflict.  Target exposures retain the
-    # stricter alias check used for reviewable identity disagreements.
-    if _casefold(datatype) == "calibration":
-        object_name = _optional_value(header, "OBJECT", str) or _optional_value(
-            header, "TCS_OBJ", str
-        )
-    else:
-        object_name = _matching_alias_value(
-            header, ("OBJECT", "TCS_OBJ"), str, "object identity", issues
-        )
+    # Header.get would silently discard a second, potentially conflicting role.
+    datatypes = [
+        str(card.value).strip()
+        for card in header.cards
+        if card.keyword == "DATATYPE" and card.value is not None and str(card.value).strip()
+    ]
     ndr = _matching_alias_value(header, ("NDR", "IA_NDR"), int, "NDR", issues)
     coadds = _matching_alias_value(header, ("CO_ADDS", "IA_COADD"), int, "coadds", issues)
     arg_lamp = _matching_alias_value(
@@ -256,8 +252,10 @@ def read_fits_header(path: str | Path) -> RawFrameHeader:
     return RawFrameHeader(
         path=frame_path,
         instrument=_optional_value(header, "INSTRUME", str),
-        object_name=object_name,
-        datatype=datatype,
+        object_name=_optional_value(header, "OBJECT", str),
+        tcs_object_name=_optional_value(header, "TCS_OBJ", str),
+        datatype=datatypes[0] if datatypes else None,
+        additional_datatypes=tuple(datatypes[1:]),
         mode=_optional_value(header, "XDTILT", str),
         beam=_optional_value(header, "BEAM", str),
         slit=_optional_value(header, "SLIT", str),
@@ -288,8 +286,13 @@ def scan_fits_header_inventory(raw_directory: str | Path) -> tuple[FitsHeaderRec
     return records
 
 
-def write_fits_observation_log(raw_directory: str | Path, output_path: str | Path) -> None:
-    """Write a deterministic complete scalar-header inventory as CSV."""
+def write_fits_observation_log(
+    raw_directory: str | Path,
+    output_path: str | Path,
+    *,
+    annotations: Mapping[str, Mapping[str, str]] | None = None,
+) -> None:
+    """Write scalar cards followed by optional setup annotations keyed by basename."""
 
     records = scan_fits_header_inventory(raw_directory)
     columns: list[str] = []
@@ -303,12 +306,20 @@ def write_fits_observation_log(raw_directory: str | Path, output_path: str | Pat
         *(keyword for keyword in OBSLOG_PRIORITY_COLUMNS if keyword in seen),
         *(keyword for keyword in columns if keyword not in OBSLOG_PRIORITY_COLUMNS),
     ]
+    if annotations:
+        extra = list(dict.fromkeys(key for row in annotations.values() for key in row))
+        if seen.intersection(extra):
+            raise ValueError("Setup annotations would overwrite raw FITS columns")
+        columns.extend(extra)
 
     with Path(output_path).open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=["filename", *columns], lineterminator="\n")
         writer.writeheader()
         for record in records:
-            writer.writerow({"filename": record.filename, **dict(record.values)})
+            row = {"filename": record.filename, **dict(record.values)}
+            if annotations:
+                row.update(annotations[record.filename])
+            writer.writerow(row)
 
 
 def _read_fits_header_record(path: Path) -> FitsHeaderRecord:
@@ -487,10 +498,6 @@ def _optional_value(header: fits.Header, keyword: str, converter: type[Any]) -> 
     except (TypeError, ValueError) as error:
         raise ValueError(f"Invalid {keyword}={value!r}") from error
     return converted.strip() if isinstance(converted, str) else converted
-
-
-def _casefold(value: str | None) -> str:
-    return value.strip().casefold() if value else ""
 
 
 def _matching_alias_value(

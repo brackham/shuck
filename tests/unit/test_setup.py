@@ -1,4 +1,5 @@
 import csv
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 
@@ -142,7 +143,7 @@ def _raw_directory(tmp_path: Path) -> Path:
         raw,
         "ambiguous.fits",
         object_name="telluric candidate",
-        datatype="target",
+        datatype="",
     )
     return raw
 
@@ -535,9 +536,11 @@ def test_conflicting_detector_keyword_aliases_remain_ambiguous(tmp_path: Path) -
     assert "conflicting NDR keywords" in classified.reasons[0]
 
 
-def test_conflicting_object_and_tcs_object_remain_ambiguous(tmp_path: Path) -> None:
+def test_identity_disagreement_preserves_role_and_both_names(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
     path = _write_frame(
-        tmp_path,
+        raw,
         "conflicting_object.fits",
         object_name="HeaderTarget",
         datatype="target",
@@ -547,9 +550,214 @@ def test_conflicting_object_and_tcs_object_remain_ambiguous(tmp_path: Path) -> N
     header = read_fits_header(path)
     classified = classify_raw_frame(header)
 
-    assert header.object_name is None
-    assert classified.kind is RawFrameKind.AMBIGUOUS
-    assert "conflicting object identity keywords" in classified.reasons[0]
+    assert header.object_name == "HeaderTarget"
+    assert header.tcs_object_name == "DifferentTarget"
+    assert classified.kind is RawFrameKind.SCIENCE
+    result = build_setup_control(raw)
+    assert result.control.data[0].target == "HeaderTarget"
+    assert any(
+        "OBJECT='HeaderTarget' and TCS_OBJ='DifferentTarget'" in n for n in result.review_notes
+    )
+    _write_overrides(tmp_path, '[files."conflicting_object.fits"]\nobject="Corrected"')
+    corrected = build_setup_control(raw)
+    assert corrected.control.data[0].target == "Corrected"
+    assert corrected.classifications[0].header == header
+
+
+@pytest.mark.parametrize(
+    "name,datatype,role",
+    [
+        ("HIP190367", " StAnDaRd ", FrameType.STANDARD),
+        ("HD 12345", "TARGET", FrameType.SCIENCE),
+        ("Gaia DR3 4217", "standard", FrameType.STANDARD),
+        ("2MASS J0101-0202", "target", FrameType.SCIENCE),
+        ("Science Field", "standard", FrameType.STANDARD),
+        ("telluric candidate", "target", FrameType.SCIENCE),
+        ("Dark Star", "target", FrameType.SCIENCE),
+    ],
+)
+def test_datatype_sets_intent_independent_of_identity_and_beam(
+    tmp_path: Path, name: str, datatype: str, role: FrameType
+) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    for beam in ("A", "B"):
+        _write_frame(
+            raw,
+            f"exposure.{beam}.fits",
+            object_name=name,
+            datatype=datatype,
+            beam=beam,
+            extra_header={"TCS_MAG": 8.0, "DTYPE_ID": 7},
+        )
+    result = build_setup_control(raw)
+    assert [r.frametype for r in result.control.data] == [role, FrameType.IGNORE]
+    assert all(
+        f.frametype_source == f"DATATYPE={datatype.strip().lower()}" for f in result.classifications
+    )
+    assert tomllib.loads(result.proposed_overrides) == {}
+    assert not any("classification" in n for n in result.review_notes)
+
+
+def test_identity_comparison_ignores_formatting_without_changing_rule_keys(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    _write_frame(
+        raw,
+        "icm.2026A021.260406.wAsp80.00001.a.fits",
+        object_name="WASP-80",
+        datatype="target",
+        extra_header={"TCS_OBJ": "wasp_ 80"},
+    )
+    _write_overrides(tmp_path, '[objects."WASP80"]\nframetype="standard"')
+    result = build_setup_control(tmp_path)
+    assert result.control.data[0].target == "WASP-80"
+    assert result.control.data[0].frametype is FrameType.SCIENCE
+    assert "WASP80: object override matched no target exposures" in result.review_notes
+    assert not any("disagree" in n for n in result.review_notes)
+
+
+def test_missing_names_do_not_supply_a_role_or_implicit_group(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    _write_frame(
+        raw,
+        "one.fits",
+        object_name="",
+        datatype="standard",
+        extra_header={"TCS_OBJ": "Alias"},
+    )
+    _write_frame(
+        raw,
+        "icm.2026A021.260406.Tempting.00002.a.fits",
+        object_name="no_name",
+        datatype="target",
+        extra_header={"TCS_OBJ": ""},
+    )
+    result = build_setup_control(raw)
+    named, anonymous = result.control.data
+    assert named.target == "Alias" and named.frametype is FrameType.STANDARD
+    assert result.classifications[0].object_source == "TCS_OBJ"
+    assert anonymous.target is None and anonymous.comb_id is None
+    assert anonymous.frametype is FrameType.SCIENCE
+    assert any("missing OBJECT" in n for n in result.review_notes)
+    assert any("lacks a target name" in n for n in result.review_notes)
+    assert any(
+        "no combination ID" in e.message for e in validate_control_file(result.control).errors
+    )
+
+
+def test_unresolved_roles_need_deliberate_file_rules(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    for name, datatype in [
+        ("missing", ""),
+        ("unknown", "other"),
+        ("conflict", "target"),
+        ("repeat", "standard"),
+    ]:
+        path = _write_frame(raw, f"{name}.fits", object_name="HIP190367", datatype=datatype)
+        with fits.open(path, mode="update") as hdus:
+            header = hdus[0].header
+            if name == "missing":
+                del header["DATATYPE"]
+            if name in {"conflict", "repeat"}:
+                header.append(("DATATYPE", "STANDARD"))
+    before = {p: p.read_bytes() for p in raw.iterdir()}
+    result = build_setup_control(raw)
+    assert [r.frametype for r in result.control.data] == [FrameType.IGNORE] * 3 + [
+        FrameType.STANDARD
+    ]
+    assert tomllib.loads(result.proposed_overrides) == {}
+    assert '# [files."conflict.fits"]' in result.proposed_overrides
+    assert "repeat.fits" not in result.proposed_overrides
+    notes = "\n".join(result.review_notes)
+    assert notes.count("unresolved classification") == 3
+    assert "conflicting DATATYPE" in notes and "missing DATATYPE" in notes
+    assert result == build_setup_control(raw)
+    _write_overrides(
+        tmp_path,
+        """
+[files."missing.fits"]
+frametype = "science"
+object = "Recovered"
+
+[files."conflict.fits"]
+frametype = "standard"
+
+[files."unknown.fits"]
+frametype = "ignore"
+""",
+    )
+    resolved = build_setup_control(raw)
+    assert not any("unresolved classification" in s for s in resolved.review_notes)
+    assert resolved.control.data[0].target == "Recovered"
+    assert [r.frametype for r in resolved.control.data] == [
+        FrameType.SCIENCE,
+        FrameType.IGNORE,
+        FrameType.STANDARD,
+        FrameType.STANDARD,
+    ]
+    assert {p: p.read_bytes() for p in raw.iterdir()} == before
+
+
+def test_role_provenance_and_calibration_precedence_in_log(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    for name, datatype, beam, lamps in [
+        ("one", "target", "A", {}),
+        ("two", "standard", "A", {}),
+        ("three", "standard", "B", {}),
+        ("flat", "calibration", "A", {"QTH_LAMP": "On"}),
+        ("arc_on", "calibration", "A", {"ARG_LAMP": "On"}),
+        ("arc_off", "calibration", "B", {"ARG_LAMP": "Off"}),
+        ("dark", "calibration", "A", {"SLIT": "Mirror"}),
+        ("missing", "", "A", {}),
+    ]:
+        _write_frame(
+            raw,
+            name + ".fits",
+            object_name="HIP190367",
+            datatype=datatype,
+            beam=beam,
+            extra_header=lamps,
+        )
+    before = {p: p.read_bytes() for p in raw.iterdir()}
+    _write_overrides(
+        tmp_path,
+        """
+[objects."HIP190367"]
+frametype="standard"
+[files."two.fits"]
+frametype="science"
+""",
+    )
+    assert main(["setup", str(tmp_path), "--write-log"]) == 0
+    log_path = tmp_path / f"{tmp_path.name}.obslog.csv"
+    with log_path.open(newline="") as stream:
+        records = {r["filename"]: r for r in csv.DictReader(stream)}
+    assert records["one.fits"]["DATATYPE"] == "target"
+    assert records["one.fits"]["shuck_role_source"] == "object override"
+    assert records["two.fits"]["shuck_role_source"] == "file override"
+    assert records["three.fits"]["shuck_role"] == "standard"
+    assert records["missing.fits"]["shuck_role"] == "ambiguous"
+    assert [r["shuck_frametype"] for r in records.values()] == [
+        "standard",
+        "science",
+        "ignore",
+        "flat",
+        "arc_on",
+        "arc_off",
+        "dark",
+        "ignore",
+    ]
+    assert "ARG_LAMP=Off" in records["arc_off.fits"]["shuck_role_source"]
+    assert {p: p.read_bytes() for p in raw.iterdir()} == before
+    plan = parse_control_file(tmp_path / f"{tmp_path.name}.shuck")
+    assert plan.data[1].telluric_group is None
+    assert plan.data[1].comb_id != plan.data[0].comb_id
+    assert plan.calibrations[0].arc_off_files == ("arc_off.fits",)
+    assert plan.darks[0].files == ("dark.fits",)
 
 
 def test_setup_write_log_is_complete_deterministic_and_read_only(tmp_path: Path) -> None:
@@ -628,7 +836,7 @@ def test_setup_does_not_write_log_without_option(tmp_path: Path) -> None:
     assert not (night / "260406.obslog.csv").exists()
 
 
-def test_first_run_proposes_override_and_rerun_applies_it_without_rewriting(
+def test_first_run_leaves_hd_science_unchanged_until_observer_edits_toml(
     tmp_path: Path,
 ) -> None:
     night = tmp_path / "260406"
@@ -643,9 +851,13 @@ def test_first_run_proposes_override_and_rerun_applies_it_without_rewriting(
     first_control = parse_control_file(control_path)
     override_text = override_path.read_text(encoding="utf-8")
     assert first_control.data[0].frametype is FrameType.SCIENCE
-    assert '[objects."HD_106965"]' in override_text
-    assert 'frametype = "standard"' in override_text
-    assert "not applied" in override_text
+    assert tomllib.loads(override_text) == {}
+    assert main(["setup", str(night)]) == 0
+    assert parse_control_file(control_path) == first_control
+    assert override_path.read_text() == override_text
+
+    override_text += '\n[objects."HD_106965"]\nframetype = "standard"\n'
+    override_path.write_text(override_text)
 
     assert main(["setup", str(night)]) == 0
 
@@ -709,7 +921,7 @@ object = "Renamed"
     assert result.proposed_overrides is None
 
 
-def test_classification_suggestions_are_object_level_and_skip_calibrations(
+def test_mixed_roles_get_separate_groups_and_no_object_suggestions(
     tmp_path: Path,
 ) -> None:
     night = tmp_path / "260406"
@@ -732,13 +944,35 @@ def test_classification_suggestions_are_object_level_and_skip_calibrations(
     notes = "\n".join(result.review_notes)
 
     assert proposals is not None
-    assert '[objects."HD_106965"]' in proposals
-    assert '[objects."WASP107"]' in proposals
-    assert '[objects."Mixed"]' in proposals
-    assert '[objects."HD_CALIBRATION"]' not in proposals
-    assert "HD_106965: header classification is science" in notes
-    assert "WASP107: header classification is standard" in notes
-    assert "Mixed: header classifications include both science and standard" in notes
+    assert tomllib.loads(proposals) == {}
+    assert "Mixed: both science and standard roles" in notes
+    assert "requires one role" not in notes
+    rows = {row.filename: row for row in result.control.data}
+    assert rows["hd.fits"].frametype is FrameType.SCIENCE
+    assert rows["wasp.fits"].frametype is FrameType.STANDARD
+    assert rows["flat.fits"].frametype is FrameType.FLAT
+    assert rows["mixed_science.fits"].comb_id == "Mixed_J3_science"
+    assert rows["mixed_standard.fits"].comb_id == "Mixed_J3"
+    _write_overrides(night, proposals)
+    rerun = build_setup_control(night)
+    assert rerun.control == result.control
+    assert rerun.review_notes == result.review_notes
+
+    # Reviewed plans could already split off the standard with a file rule.
+    _write_overrides(
+        night,
+        """
+[files."mixed_standard.fits"]
+comb_id = "Second_J3"
+
+[associations."Mixed_J3"]
+telluric_group = "Second_J3"
+""",
+    )
+    reviewed = {r.filename: r for r in build_setup_control(night).control.data}
+    assert reviewed["mixed_science.fits"].comb_id == "Mixed_J3"
+    assert reviewed["mixed_science.fits"].telluric_group == "Second_J3"
+    assert reviewed["mixed_standard.fits"].comb_id == "Second_J3"
 
 
 def test_filename_object_disagreement_warns_without_renaming(tmp_path: Path) -> None:
@@ -756,6 +990,39 @@ def test_filename_object_disagreement_warns_without_renaming(tmp_path: Path) -> 
         and "retained FITS OBJECT='HeaderTarget'" in note
         for note in result.review_notes
     )
+
+
+def test_filename_cannot_change_role_or_beam(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    _write_frame(
+        raw,
+        "icm.2026A021.260406.Science.01.00001.b.fits",
+        object_name="HIP190367",
+        datatype="standard",
+        beam="A",
+    )
+    result = build_setup_control(raw)
+    assert result.control.data[0].frametype is FrameType.STANDARD
+    assert any("filename beam disagrees" in note for note in result.review_notes)
+    assert any("filename suggests 'Science.01'" in note for note in result.review_notes)
+
+
+def test_mixed_format_labels_require_review_without_merging_identities(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    _write_frame(raw, "one.fits", object_name="A-B", datatype="standard")
+    _write_frame(raw, "two.fits", object_name="a b", datatype="target")
+    result = build_setup_control(raw)
+    standard, science = result.control.data
+    assert standard.target == "A-B" and science.target == "a b"
+    assert science.telluric_group is None
+    assert any("both science and standard roles" in note for note in result.review_notes)
+    _write_overrides(
+        tmp_path, f'[associations."{science.comb_id}"]\ntelluric_group="{standard.comb_id}"'
+    )
+    reviewed = build_setup_control(raw)
+    assert reviewed.control.data[1].telluric_group == standard.comb_id
 
 
 def _completed_setup_control(tmp_path: Path):

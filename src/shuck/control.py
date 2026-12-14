@@ -209,6 +209,20 @@ class SetupResult:
     output_path: Path
     overrides_path: Path
     proposed_overrides: str | None
+    classifications: tuple[ClassifiedFrame, ...]
+
+    def log_annotations(self) -> dict[str, dict[str, str]]:
+        """Expose observing intent separately from the final beam-filtered role."""
+        return {
+            frame.header.path.name: {
+                "shuck_role": role.value if (role := _effective_frametype(frame)) else "ambiguous",
+                "shuck_role_source": frame.frametype_source,
+                "shuck_object": frame.object_name or "",
+                "shuck_object_source": frame.object_source,
+                "shuck_frametype": row.frametype.value,
+            }
+            for frame, row in zip(self.classifications, self.control.data, strict=True)
+        }
 
 
 class RawFrameKind(StrEnum):
@@ -223,12 +237,33 @@ class RawFrameKind(StrEnum):
 
 @dataclass(frozen=True)
 class ClassifiedFrame:
+    """Per-exposure evidence before the A-beam selection, retaining the raw header."""
+
     header: RawFrameHeader
     kind: RawFrameKind
     reasons: tuple[str, ...] = ()
-    object_source: str = "header"
+    object_override: str | None = None
     frametype_override: FrameType | None = None
-    frametype_source: str = "header/inference"
+    frametype_source: str = "unresolved"
+
+    @property
+    def object_name(self) -> str | None:
+        if self.object_override:
+            return self.object_override
+        if _casefold(self.header.datatype) == "calibration":
+            return self.header.object_name
+        for label in (self.header.object_name, self.header.tcs_object_name):
+            if label and _casefold(label) != "no_name":
+                return label
+        return None
+
+    @property
+    def object_source(self) -> str:
+        if self.object_override:
+            return "file override"
+        if not self.object_name:
+            return "unresolved"
+        return "OBJECT" if self.object_name == self.header.object_name else "TCS_OBJ"
 
 
 @dataclass(frozen=True)
@@ -444,84 +479,83 @@ def parse_setup_overrides(path: str | Path) -> SetupOverrides:
 
 
 def classify_raw_frame(header: RawFrameHeader) -> ClassifiedFrame:
-    """Conservatively classify one iSHELL header for setup generation."""
+    """Interpret per-exposure iSHELL setup metadata, independent of target identity."""
 
     reasons = list(header.issues)
     if _casefold(header.instrument) != "ishell spectrograph":
         reasons.append(f"unsupported or missing INSTRUME={header.instrument!r}")
-        return ClassifiedFrame(header, RawFrameKind.AMBIGUOUS, tuple(reasons))
     datatype = _casefold(header.datatype)
-    object_name = _casefold(header.object_name)
-    filename = header.path.name.casefold()
-    mode = _casefold(header.mode)
-    qth_on = _state_is(header.qth_lamp, "on")
-    ir_on = _state_is(header.ir_lamp, "on")
-    arg_on = _state_is(header.arg_lamp, "on")
-    arg_off = _state_is(header.arg_lamp, "off")
-    flat_name = _contains_word(object_name, "flat") or _contains_word(filename, "flat")
-    dark_name = _contains_word(object_name, "dark") or _contains_word(filename, "dark")
-    arc_name = any(
+    if any(_casefold(value) != datatype for value in header.additional_datatypes):
+        values = (header.datatype, *header.additional_datatypes)
+        reasons.append(f"conflicting DATATYPE cards {values!r}")
+    if reasons:
+        return ClassifiedFrame(header, RawFrameKind.AMBIGUOUS, tuple(reasons))
+
+    if datatype == "calibration":
+        return _classify_calibration(header)
+    if datatype not in {"target", "standard"}:
+        reasons.append(f"unrecognized or missing DATATYPE={header.datatype!r}")
+    elif _has_calibration_evidence(header):
+        reasons.append(f"DATATYPE={header.datatype!r} conflicts with calibration metadata")
+    if reasons:
+        return ClassifiedFrame(header, RawFrameKind.AMBIGUOUS, tuple(reasons))
+    kind = RawFrameKind.SCIENCE if datatype == "target" else RawFrameKind.STANDARD
+    return ClassifiedFrame(header, kind, frametype_source=f"DATATYPE={datatype}")
+
+
+def _has_calibration_evidence(header: RawFrameHeader) -> bool:
+    return (
+        _casefold(header.mode) == "darks"
+        or _casefold(header.slit) == "mirror"
+        or _state_is(header.calibration_mirror, "in")
+        or _casefold(header.object_name) in {"dark", "flat", "arc", "qth", "thar on", "thar off"}
+        or any(_state_is(lamp, "on") for lamp in (header.qth_lamp, header.ir_lamp, header.arg_lamp))
+    )
+
+
+def _classify_calibration(header: RawFrameHeader) -> ClassifiedFrame:
+    """Apply the iSHELL lamp/dark signatures before considering any target rules."""
+
+    def identified(kind: RawFrameKind, evidence: str) -> ClassifiedFrame:
+        return ClassifiedFrame(header, kind, frametype_source=f"DATATYPE=calibration, {evidence}")
+
+    name = _casefold(header.object_name)
+    if _has_trusted_dark_signature(header):
+        return identified(RawFrameKind.DARK, "dark filename and SLIT=Mirror")
+    if _casefold(header.mode) == "darks":
+        return identified(RawFrameKind.DARK, "XDTILT=Darks")
+    by_object = {
+        "dark": RawFrameKind.DARK,
+        "qth": RawFrameKind.FLAT,
+        "thar on": RawFrameKind.ARC_ON,
+        "thar off": RawFrameKind.ARC_OFF,
+    }
+    if name in by_object:
+        return identified(by_object[name], f"OBJECT={header.object_name}")
+
+    # OBJECT can still hold the pointing name during the calibration macro.
+    if _state_is(header.arg_lamp, "on"):
+        if _state_is(header.qth_lamp, "on") or _state_is(header.ir_lamp, "on"):
+            return ClassifiedFrame(
+                header, RawFrameKind.AMBIGUOUS, ("ThAr and flat lamps are both reported on",)
+            )
+        return identified(RawFrameKind.ARC_ON, "ARG_LAMP=On")
+    if _state_is(header.qth_lamp, "on"):
+        return identified(RawFrameKind.FLAT, "QTH_LAMP=On")
+    if _state_is(header.ir_lamp, "on"):
+        return identified(RawFrameKind.FLAT, "IR_LAMP=On")
+    arc_label = any(
         _contains_word(value, token)
-        for value in (object_name, filename)
+        for value in (name, header.path.name.casefold())
         for token in ("arc", "thar")
     )
-    calibration_hardware = qth_on or ir_on or arg_on or mode == "darks"
-
-    if header.issues:
-        return ClassifiedFrame(header, RawFrameKind.AMBIGUOUS, tuple(reasons))
-    # DATATYPE=calibration and the calibration OBJECT values below are the
-    # authoritative iSHELL identifiers.  TCS_OBJ commonly remains set to the
-    # preceding target while these frames are taken, so it is intentionally not
-    # consulted here.
-    if datatype == "calibration":
-        if _has_trusted_dark_signature(header) or mode == "darks" or object_name == "dark":
-            return ClassifiedFrame(header, RawFrameKind.DARK)
-        if object_name == "qth":
-            return ClassifiedFrame(header, RawFrameKind.FLAT)
-        if object_name == "thar on":
-            return ClassifiedFrame(header, RawFrameKind.ARC_ON)
-        if object_name == "thar off":
-            return ClassifiedFrame(header, RawFrameKind.ARC_OFF)
-        # Retain the lamp-state fallbacks for older iSHELL headers, but only
-        # after the explicit OBJECT values have been considered.
-        if arg_on:
-            return ClassifiedFrame(header, RawFrameKind.ARC_ON)
-        if qth_on or ir_on:
-            return ClassifiedFrame(header, RawFrameKind.FLAT)
-        if arc_name and arg_off:
-            return ClassifiedFrame(header, RawFrameKind.ARC_OFF)
-        reasons.append("calibration exposure has no unambiguous lamp/dark classification")
-        return ClassifiedFrame(header, RawFrameKind.AMBIGUOUS, tuple(reasons))
-    if datatype in {"target", "standard"} and (
-        calibration_hardware or flat_name or dark_name or arc_name
-    ):
-        reasons.append(f"DATATYPE={header.datatype!r} conflicts with calibration header evidence")
-        return ClassifiedFrame(header, RawFrameKind.AMBIGUOUS, tuple(reasons))
-    if arg_on and (qth_on or ir_on):
-        reasons.append("ThAr and flat lamps are both reported on")
-        return ClassifiedFrame(header, RawFrameKind.AMBIGUOUS, tuple(reasons))
-    standard_name = any(
-        _contains_word(value, token)
-        for value in (object_name, filename)
-        for token in ("standard", "telluric", "std")
+    if arc_label and _state_is(header.arg_lamp, "off"):
+        return identified(RawFrameKind.ARC_OFF, "arc label and ARG_LAMP=Off")
+    return ClassifiedFrame(
+        header,
+        RawFrameKind.AMBIGUOUS,
+        ("calibration exposure has no unambiguous lamp/dark classification",),
     )
-    science_name = any(
-        _contains_word(value, token)
-        for value in (object_name, filename)
-        for token in ("science", "target")
-    )
-    if datatype == "target":
-        if standard_name:
-            reasons.append("DATATYPE='target' conflicts with a standard/telluric label")
-            return ClassifiedFrame(header, RawFrameKind.AMBIGUOUS, tuple(reasons))
-        return ClassifiedFrame(header, RawFrameKind.SCIENCE)
-    if datatype == "standard":
-        if science_name:
-            reasons.append("DATATYPE='standard' conflicts with a science/target label")
-            return ClassifiedFrame(header, RawFrameKind.AMBIGUOUS, tuple(reasons))
-        return ClassifiedFrame(header, RawFrameKind.STANDARD)
-    reasons.append(f"unrecognized or missing DATATYPE={header.datatype!r}")
-    return ClassifiedFrame(header, RawFrameKind.AMBIGUOUS, tuple(reasons))
 
 
 def build_setup_control(
@@ -560,31 +594,17 @@ def build_setup_control(
         directory.mkdir(exist_ok=True)
 
     base_classified = tuple(classify_raw_frame(header) for header in scan_fits_headers(raw_path))
-    review_notes: list[str] = []
-    review_notes.extend(_filename_object_disagreement_notes(base_classified))
-
+    review_notes = list(_identity_notes(base_classified))
     proposed_overrides: str | None = None
     overrides = SetupOverrides()
     if resolved_overrides_path.exists():
         overrides = parse_setup_overrides(resolved_overrides_path)
         classified = _apply_setup_overrides(base_classified, overrides, review_notes)
-        review_notes.extend(_unresolved_classification_notes(classified, overrides))
     else:
         classified = base_classified
-        suggestions, suggestion_notes = _classification_override_suggestions(classified)
-        review_notes.extend(
-            f"{note}; proposed override will be written to {resolved_overrides_path.name}"
-            for note in suggestion_notes
-        )
-        proposed_overrides = _render_override_suggestions(suggestions)
+        proposed_overrides = _render_override_suggestions(classified)
 
-    for frame in classified:
-        if (
-            frame.kind is RawFrameKind.AMBIGUOUS
-            and frame.frametype_override is not FrameType.IGNORE
-        ):
-            detail = "; ".join(frame.reasons) or "insufficient header evidence"
-            review_notes.append(f"{frame.header.path.name}: {detail}")
+    review_notes.extend(_classification_notes(classified))
     calibrations, calibration_positions = _build_calibration_groups(classified, review_notes)
     darks = _build_dark_groups(classified, review_notes)
     standards = _build_standards(classified, overrides)
@@ -627,6 +647,7 @@ def build_setup_control(
         output_path=source_path,
         overrides_path=resolved_overrides_path,
         proposed_overrides=proposed_overrides,
+        classifications=classified,
     )
 
 
@@ -647,69 +668,40 @@ def _apply_setup_overrides(
         file_rule = file_rules.get(filename)
         if file_rule is not None:
             matched_files.add(filename)
-        target_frametype = _header_target_frametype(frame.header)
-        if target_frametype is None:
-            if file_rule is not None and file_rule.frametype is not None:
-                frametype = file_rule.frametype
-                resolved.append(
-                    replace(
-                        frame,
-                        kind=_raw_kind_from_frametype(frametype, frame.kind),
-                        frametype_override=frametype,
-                        frametype_source="file override",
-                    )
-                )
+        file_type = file_rule.frametype if file_rule else None
+        target = _allows_object_rule(frame.header)
+        if file_rule and file_rule.object_name:
+            if target or file_type in {FrameType.SCIENCE, FrameType.STANDARD}:
                 review_notes.append(
-                    f"{filename}: frametype={frametype.value} applied from file override"
+                    f"{filename}: object={file_rule.object_name!r} applied from file override "
+                    f"(header OBJECT={frame.header.object_name!r})"
                 )
-                continue
-            if file_rule is not None and file_rule.object_name is not None:
+                frame = replace(frame, object_override=file_rule.object_name)
+            else:
                 review_notes.append(
                     f"{filename}: file override was not applied because this is not a target "
                     "or standard exposure"
                 )
-            resolved.append(frame)
-            continue
 
-        header = frame.header
-        object_source = frame.object_source
-        if file_rule is not None and file_rule.object_name is not None:
-            previous = header.object_name
-            header = replace(header, object_name=file_rule.object_name)
-            object_source = "file override"
-            review_notes.append(
-                f"{filename}: object={file_rule.object_name!r} applied from file override "
-                f"(header OBJECT={previous!r})"
-            )
-
-        object_rule = object_rules.get(header.object_name or "")
+        object_rule = object_rules.get(frame.object_name or "") if target else None
         if object_rule is not None:
             matched_objects.add(object_rule.object_name)
-        if file_rule is not None and file_rule.frametype is not None:
-            frametype = file_rule.frametype
+        if file_type is not None:
+            frametype = file_type
             source = "file override"
-            review_notes.append(
-                f"{filename}: frametype={frametype.value} applied from file override"
-            )
+            review_notes.append(f"{filename}: frametype={frametype.value} applied from {source}")
         elif object_rule is not None:
             frametype = object_rule.frametype
             source = "object override"
             object_applications[(object_rule.object_name, frametype)] += 1
         else:
-            resolved.append(replace(frame, header=header, object_source=object_source))
+            resolved.append(frame)
             continue
 
-        kind = frame.kind
-        if frametype is FrameType.SCIENCE:
-            kind = RawFrameKind.SCIENCE
-        elif frametype is FrameType.STANDARD:
-            kind = RawFrameKind.STANDARD
         resolved.append(
             replace(
                 frame,
-                header=header,
-                kind=kind,
-                object_source=object_source,
+                kind=_raw_kind_from_frametype(frametype, frame.kind),
                 frametype_override=frametype,
                 frametype_source=source,
             )
@@ -731,65 +723,30 @@ def _apply_setup_overrides(
     return tuple(resolved)
 
 
-def _classification_override_suggestions(
-    frames: tuple[ClassifiedFrame, ...],
-) -> tuple[tuple[ObjectOverride, ...], tuple[str, ...]]:
-    grouped = _target_classifications_by_object(frames, final=False)
-    suggestions: list[ObjectOverride] = []
-    notes: list[str] = []
-    for object_name in sorted(grouped, key=str.casefold):
-        classifications = {frametype for _, frametype in grouped[object_name]}
-        expected = _heuristic_frametype(object_name)
-        if expected is None or classifications == {expected}:
-            continue
-        rendered = " and ".join(sorted(item.value for item in classifications))
-        if len(classifications) > 1:
-            detail = f"header classifications include both {rendered}"
-        else:
-            detail = f"header classification is {rendered}"
-        notes.append(f"{object_name}: {detail}; object-name heuristic suggests {expected.value}")
-        suggestions.append(ObjectOverride(object_name, expected))
-    return tuple(suggestions), tuple(notes)
-
-
-def _unresolved_classification_notes(
-    frames: tuple[ClassifiedFrame, ...], overrides: SetupOverrides
-) -> tuple[str, ...]:
-    grouped = _target_classifications_by_object(frames, final=True)
-    object_rules = {item.object_name for item in overrides.objects}
-    file_rules = {item.filename: item for item in overrides.files}
-    notes: list[str] = []
-    for object_name in sorted(grouped, key=str.casefold):
-        entries = grouped[object_name]
-        classifications = {frametype for _, frametype in entries}
-        expected = _heuristic_frametype(object_name)
-        if expected is None or classifications == {expected} or object_name in object_rules:
-            continue
-        if all(
-            (rule := file_rules.get(frame.header.path.name)) is not None
-            and rule.frametype is not None
-            for frame, _ in entries
-        ):
-            continue
-        rendered = " and ".join(sorted(item.value for item in classifications))
-        notes.append(
-            f"{object_name}: unresolved classifications include {rendered}; "
-            f"object-name heuristic suggests {expected.value}"
-        )
-    return tuple(notes)
-
-
-def _target_classifications_by_object(
-    frames: tuple[ClassifiedFrame, ...], *, final: bool
-) -> dict[str, list[tuple[ClassifiedFrame, FrameType]]]:
-    grouped: dict[str, list[tuple[ClassifiedFrame, FrameType]]] = defaultdict(list)
+def _classification_notes(frames: tuple[ClassifiedFrame, ...]) -> Iterable[str]:
+    roles: dict[str, set[FrameType]] = defaultdict(set)
+    labels: dict[str, set[str]] = defaultdict(set)
     for frame in frames:
-        if not frame.header.object_name or _header_target_frametype(frame.header) is None:
-            continue
-        frametype = _effective_frametype(frame) if final else _header_target_frametype(frame.header)
-        if frametype is not None:
-            grouped[frame.header.object_name].append((frame, frametype))
-    return grouped
+        role = _effective_frametype(frame)
+        filename = frame.header.path.name
+        if role is None:
+            detail = "; ".join(frame.reasons) or "insufficient header evidence"
+            yield f"{filename}: unresolved classification ({detail}), defaults to ignore"
+        elif role in {FrameType.SCIENCE, FrameType.STANDARD}:
+            if frame.object_name:
+                key = _object_identity_key(frame.object_name)
+                roles[key].add(role)
+                labels[key].add(frame.object_name)
+            else:
+                yield f"{filename}: {role.value} lacks a target name, set a file object override"
+
+    for key, types in sorted(roles.items()):
+        if len(types) > 1:
+            label = ", ".join(sorted(labels[key]))
+            yield (
+                f"{label}: both science and standard roles recorded. Verify individual exposures. "
+                "Same-label telluric assignments require explicit review."
+            )
 
 
 def _effective_frametype(frame: ClassifiedFrame) -> FrameType | None:
@@ -823,70 +780,59 @@ def _raw_kind_from_frametype(frametype: FrameType, fallback: RawFrameKind) -> Ra
     }.get(frametype, fallback)
 
 
-def _header_target_frametype(header: RawFrameHeader) -> FrameType | None:
-    datatype = _casefold(header.datatype)
-    if datatype not in {"target", "standard"}:
-        return None
-    name_evidence = f"{_casefold(header.object_name)} {header.path.name.casefold()}"
-    calibration_evidence = (
-        _state_is(header.qth_lamp, "on")
-        or _state_is(header.ir_lamp, "on")
-        or _state_is(header.arg_lamp, "on")
-        or _casefold(header.mode) == "darks"
-        or any(_contains_word(name_evidence, token) for token in ("flat", "dark", "arc", "thar"))
+def _allows_object_rule(header: RawFrameHeader) -> bool:
+    """Keep target-wide rules away from calibration exposures and unsupported files."""
+    return (
+        _casefold(header.instrument) == "ishell spectrograph"
+        and _casefold(header.datatype) in {"target", "standard"}
+        and all(_casefold(value) in {"target", "standard"} for value in header.additional_datatypes)
+        and not _has_calibration_evidence(header)
     )
-    if calibration_evidence:
-        return None
-    return FrameType.SCIENCE if datatype == "target" else FrameType.STANDARD
 
 
-def _heuristic_frametype(object_name: str) -> FrameType | None:
-    normalized = object_name.strip().casefold()
-    if normalized.startswith("hd"):
-        return FrameType.STANDARD
-    if any(_contains_word(normalized, token) for token in ("standard", "telluric", "std")):
-        return None
-    return FrameType.SCIENCE
-
-
-def _filename_object_disagreement_notes(
-    frames: tuple[ClassifiedFrame, ...],
-) -> tuple[str, ...]:
-    disagreements: dict[tuple[str, str], list[str]] = defaultdict(list)
+def _identity_notes(frames: tuple[ClassifiedFrame, ...]) -> Iterable[str]:
+    disagreements: dict[tuple[str, str, str], list[str]] = defaultdict(list)
     for frame in frames:
-        if _has_expected_calibration_filename_object(frame):
+        header = frame.header
+        filename = _filename_fields(header.path.name)
+        if filename and header.beam and _casefold(header.beam) != filename["beam"].casefold():
+            yield f"{header.path.name}: filename beam disagrees with FITS BEAM={header.beam!r}"
+        name = frame.object_name
+        if not name or _has_expected_calibration_filename_object(frame):
             continue
-        header_object = frame.header.object_name
-        filename_object = _filename_object_name(frame.header.path.name)
-        if (
-            header_object
-            and filename_object
-            and _object_identity_key(header_object) != _object_identity_key(filename_object)
-        ):
-            disagreements[(header_object, filename_object)].append(frame.header.path.name)
+        if _casefold(header.datatype) != "calibration":
+            if frame.object_source == "TCS_OBJ":
+                yield f"{header.path.name}: missing OBJECT, using TCS_OBJ={name!r}"
+            elif (
+                header.tcs_object_name
+                and _casefold(header.tcs_object_name) != "no_name"
+                and _object_identity_key(name) != _object_identity_key(header.tcs_object_name)
+            ):
+                yield (
+                    f"{header.path.name}: OBJECT={name!r} and TCS_OBJ={header.tcs_object_name!r} "
+                    "disagree. Retained OBJECT for review."
+                )
+        filename_object = filename["object"] if filename else None
+        if filename_object and _object_identity_key(name) != _object_identity_key(filename_object):
+            disagreements[(name, frame.object_source, filename_object)].append(header.path.name)
 
-    notes: list[str] = []
-    for (header_object, filename_object), filenames in sorted(
-        disagreements.items(), key=lambda item: (item[0][0].casefold(), item[0][1].casefold())
-    ):
-        notes.append(
-            f"{header_object}: filename/header object disagreement for {', '.join(filenames)}; "
-            f"filename suggests {filename_object!r}, retained FITS OBJECT={header_object!r}"
+    for (name, source, filename_object), filenames in sorted(disagreements.items()):
+        yield (
+            f"{name}: filename/header object disagreement for {', '.join(filenames)}; "
+            f"filename suggests {filename_object!r}, retained FITS {source}={name!r}"
         )
-    return tuple(notes)
 
 
-def _filename_object_name(filename: str) -> str | None:
-    match = re.fullmatch(
-        r"[^.]+\.[^.]+\.\d{6}\.(?P<object>[^.]+)\.\d+\.[ab]\.(?:fit|fits|fts)",
+def _filename_fields(filename: str) -> re.Match[str] | None:
+    return re.fullmatch(
+        r"[^.]+\.[^.]+\.\d{6}\.(?P<object>.+)\.\d+\.(?P<beam>[ab])\.(?:fit|fits|fts)",
         filename,
         flags=re.IGNORECASE,
     )
-    return match.group("object") if match else None
 
 
 def _object_identity_key(value: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", value.casefold())
+    return re.sub(r"[\s_-]", "", value.casefold())
 
 
 def _has_trusted_dark_signature(header: RawFrameHeader) -> bool:
@@ -920,25 +866,24 @@ def _has_expected_calibration_filename_object(frame: ClassifiedFrame) -> bool:
     )
 
 
-def _render_override_suggestions(suggestions: tuple[ObjectOverride, ...]) -> str:
+def _render_override_suggestions(frames: tuple[ClassifiedFrame, ...]) -> str:
+    """Offer editable examples without activating any unreviewed role on rerun."""
     lines = [
-        "# Proposed shuck setup corrections.",
-        "# Review, edit, or delete these rules before rerunning shuck setup.",
-        "# These suggestions were not applied to the .shuck file generated on this run.",
+        "# Shuck setup overrides. Review the .shuck notes before adding rules.",
         "# Raw FITS headers are never modified.",
+        '# Use [objects."name"] only when the same role applies to every target exposure.',
         '# Use [associations."comb_id"] for group assignments and [files."name.fits"]',
         "# for combination membership or per-exposure exceptions. Use IDs from the .shuck tables.",
     ]
-    if not suggestions:
-        lines.extend(("#", "# No classification corrections were suggested."))
-    for suggestion in suggestions:
-        lines.extend(
-            (
-                "",
-                f"[objects.{json.dumps(suggestion.object_name, ensure_ascii=False)}]",
-                f"frametype = {json.dumps(suggestion.frametype.value)}",
+    for frame in frames:
+        if frame.kind is RawFrameKind.AMBIGUOUS:
+            lines.extend(
+                (
+                    "",
+                    f"# [files.{json.dumps(frame.header.path.name, ensure_ascii=False)}]",
+                    '# frametype = "<choose a reviewed role>"',
+                )
             )
-        )
     return "\n".join(lines) + "\n"
 
 
@@ -1506,9 +1451,9 @@ def _build_standards(
 ) -> tuple[Standard, ...]:
     targets = sorted(
         {
-            frame.header.object_name
+            frame.object_name
             for frame in frames
-            if _effective_frametype(frame) is FrameType.STANDARD and frame.header.object_name
+            if _effective_frametype(frame) is FrameType.STANDARD and frame.object_name
         },
         key=lambda target: (target.casefold(), target),
     )
@@ -1551,13 +1496,9 @@ def _build_target_ids(
     # automatic ID from one raw target identity to another.
     target_kinds = {RawFrameKind.SCIENCE, RawFrameKind.STANDARD}
     target_sets = (
-        {frame.header.object_name for frame in base_frames if frame.kind in target_kinds},
-        {
-            frame.header.object_name
-            for frame in base_frames
-            if _header_target_frametype(frame.header) is not None
-        },
-        {frame.header.object_name for frame in resolved_frames if frame.kind in target_kinds},
+        {frame.object_name for frame in base_frames if frame.kind in target_kinds},
+        {frame.object_name for frame in base_frames if _allows_object_rule(frame.header)},
+        {frame.object_name for frame in resolved_frames if frame.kind in target_kinds},
     )
     target_ids: dict[str, str] = {}
     used_ids: set[str] = set()
@@ -1594,13 +1535,14 @@ def _build_data_rows(
             frametype = FrameType.IGNORE
 
         active = frametype in {FrameType.SCIENCE, FrameType.STANDARD}
-        target = header.object_name if active or frametype is FrameType.IGNORE else None
+        target = frame.object_name if active or frametype is FrameType.IGNORE else None
         comb_id = (
             f"{target_ids[target]}_{_identifier(mode)}" if active and target and mode else None
         )
         rows.append(
             DataFrame(header.path.name, frametype, target, mode, beam, None, None, comb_id, None)
         )
+
     return tuple(rows)
 
 
@@ -1659,6 +1601,22 @@ def _apply_combination_overrides(
             )
 
     result = tuple(replaced.get(row.filename, row) for row in rows)
+    # Preserve IDs when file rules already separate the roles. Only split a
+    # remaining automatic collision, never repair an incompatible explicit group.
+    standard_ids = {
+        row.comb_id
+        for row in result
+        if row.frametype is FrameType.STANDARD and row.filename not in replaced
+    }
+    result = tuple(
+        replace(row, comb_id=f"{row.comb_id}_science")
+        if row.frametype is FrameType.SCIENCE
+        and row.comb_id
+        and row.comb_id in standard_ids
+        and row.filename not in replaced
+        else row
+        for row in result
+    )
     if replaced:
         groups = _combination_groups(result)
         ids_by_case: dict[str, set[str]] = defaultdict(set)
@@ -1742,7 +1700,13 @@ def _apply_associations(
         if telluric_group is None and row.frametype is FrameType.SCIENCE:
             candidates = standard_ids.get(row.mode, [])
             if len(candidates) == 1:
-                telluric_group = candidates[0]
+                # The mixed-role note requests review of this case. Never
+                # silently pair two roles of the same object with each other.
+                standard_target = groups[candidates[0]][0].target
+                if _object_identity_key(standard_target or "") != _object_identity_key(
+                    row.target or ""
+                ):
+                    telluric_group = candidates[0]
             else:
                 choices = ", ".join(sorted(candidates))
                 review_notes.append(

@@ -42,7 +42,17 @@ shuckit /path/to/night/night.shuck
 ```
 
 Passing `/path/to/night/raw` to `shuck setup` is equivalent. Use `-o FILE.shuck` to override the
-default control-file path. Developer/power-user stage commands are also available:
+default control-file path.
+
+Setup uses each exposure's `DATATYPE` for science or standard intent. Check the plan's
+review notes for conflicting or missing roles, mixed roles and identity discrepancies.
+The first-run TOML is a commented template. Existing rules remain active, including
+suggestions saved by older releases. Review these before rerunning. A file role takes
+precedence over an object rule. Rerun with `--write-log` to refresh the CSV's
+`shuck_role`, `shuck_role_source` and final `shuck_frametype` alongside the original
+FITS cards. [Classification and overrides](docs/CONTROL_FILE_SPEC.md#observing-role-and-object-identity)
+
+Individual stages are also available for development and inspection.
 
 ```bash
 shuck calibrate night.shuck
