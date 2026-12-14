@@ -53,7 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write <night-directory>/<night-directory>.obslog.csv from all FITS headers.",
     )
 
-    qa = subparsers.add_parser("qa", help="Build a static HTML report from saved products.")
+    qa = subparsers.add_parser("qa", help="Build an offline HTML report from saved products.")
     qa.add_argument("control_file")
     qa.add_argument(
         "--organize",
@@ -66,7 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     qa.add_argument(
         "--refresh-plots",
         action="store_true",
-        help="Calculate scientific diagnostics and refresh spectral figures from saved products.",
+        help="Refresh scientific QA, spectral PNGs and offline viewers from saved products.",
     )
 
     for stage in STAGES:

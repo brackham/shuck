@@ -42,4 +42,42 @@ dd {margin:0; font-variant-numeric:tabular-nums}
 .status {color:#655033; background:#f6f0e6; padding:5px 10px; font-size:.86rem}
 .warn {padding-left:28px}
 figcaption {background:#fbfcfc}
-#merged figure img {max-height:78vh; object-fit:contain}
+/* Reserve the Matplotlib footprint until lazy images have intrinsic dimensions. */
+#merged figure img {max-height:78vh; object-fit:contain; aspect-ratio:auto 12 / 7}
+#absolute figure img {aspect-ratio:auto 12 / 9.5}
+figure[data-spectrum] {position:relative}
+.viewer {background:white; padding:14px 16px 0; font-size:.86rem}
+.viewer.pending {position:absolute; top:0; left:0; width:100%; visibility:hidden}
+.interactive > a,.interactive > p {display:none}
+.view-heading,.view-controls,.orders,.overlaps {display:flex; align-items:center; flex-wrap:wrap; gap:6px}
+.view-heading {gap:5px 18px}
+.view-heading strong {font-size:1.08rem}
+.view-controls,.overlaps,.orders {margin-top:10px}
+.viewer button,.viewer select {
+  background:white; color:var(--teal); border:1px solid #afc5c7; border-radius:4px;
+  padding:5px 10px; font:inherit; font-weight:550; cursor:pointer; max-width:100%
+}
+.viewer button:hover,.viewer select:hover {background:#e9f4f3}
+.viewer button[aria-pressed=true] {color:white; background:var(--teal); border-color:var(--teal)}
+.orders {gap:4px}
+.orders button,.orders button[aria-pressed=true] {
+  padding:2px 7px; color:var(--ink); font-size:.8rem; font-variant-numeric:tabular-nums;
+  background:white; border-color:var(--line); border-bottom:3px solid var(--order)
+}
+.orders button[aria-pressed=false] {border-bottom-color:transparent; color:#707879; text-decoration:line-through}
+.orders button:hover {background:#edf3f5}
+.axis-note {color:#864417; margin-left:auto}
+.readout {background:#eff5f6; padding:6px 10px; margin-top:10px; font-variant-numeric:tabular-nums}
+.spectrum {height:clamp(460px,59vh,720px); width:100%}
+.standalone main,.standalone nav {max-width:none; padding:0 1.4vw}
+.standalone .spectrum {height:max(540px,calc(100vh - 240px))}
+.standalone figure[data-merged] .spectrum {height:max(480px,calc(100vh - 350px))}
+@media (max-width:700px) {
+  .viewer {padding:9px 5px 0; font-size:.78rem}
+  .spectrum {height:550px}
+  .axis-note {margin-left:0}
+}
+@media print {
+  .interactive .viewer {display:none}
+  .interactive > a {display:block}
+}

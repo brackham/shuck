@@ -182,15 +182,16 @@ night as a unit to preserve the relative links.
 | `standard/<comb_id>.html` | Combined spectrum, stellar parameters and their sources, observer notes, gallery and associated science |
 | `extractions/<comb_id>.html` | Chronological exposure table, sortable measurements, linked full-resolution figures and per-exposure navigation |
 | `calibrations/<calib_id>.html` | Input files, flat, wavelength residuals, rectification and the groups using the set |
-| `assets/` | Local stylesheet and optional table sorting script |
+| `assets/` | Local stylesheet, table sorting, viewer script, one Plotly bundle and its license |
 | `diagnostics/{flat,wavecal,rectification}/` | Original PNG/JSON pairs by calibration set |
 | `diagnostics/extraction/<comb_id>/` | Original PNG/JSON pairs for individual raw exposures |
-| `diagnostics/{combination,telluric,merge}/` | Original spectral PNG/JSON pairs by combination group |
+| `diagnostics/{combination,telluric,merge}/` | Current spectral PNG/JSON pairs by combination group |
 | `diagnostics/combination/exposures_<group>.{png,json}` | Exposure measurements versus UTC for science and standards |
 | `diagnostics/merge/absolute_<group>.{png,json}` | Corrected orders and merge on the physical flux scale, paired overlaps |
 | `diagnostics/telluric/continuum_<group>.{png,json}` | Broad continuum estimates, folded residuals and per-order contrast |
 | `diagnostics/telluric/assessment_<group>.json` | Telluric observational context and advisory decisions |
-| `diagnostics/<spectral stage>/refreshed/` | Companion PNGs drawn from saved spectra by an explicit plot refresh |
+| `diagnostics/merge/full/` | Full-range PNGs when valid flux extends outside the default view |
+| `diagnostics/merge/interactive/` | Standalone merged and absolute-flux HTML views and native data scripts |
 
 The QA root has one report file, `index.html`. The category index for extractions also links
 to archived diagnostics outside the active galleries. A group named `index` keeps its filename
@@ -204,7 +205,8 @@ shuck qa FILE.shuck --organize
 ```
 
 The preview lists proposed moves and files needing review. Applying the migration organizes
-recognized flat files and earlier `spectral-plots/` companions, then regenerates the reports.
+recognized flat pairs and regenerates the reports. Run `--refresh-plots` to consolidate
+older display copies against the saved products.
 The filenames retain the stage prefix. Extraction pairs use the full raw filename stem, including
 the beam suffix when present. Shuck uses recorded combination membership first, then an explicit
 control-plan assignment. With missing or ambiguous membership, identified exposure diagnostics
@@ -259,18 +261,103 @@ change when copying data. These checks do not authenticate every input or establ
 of an interrupted legacy run.
 
 Plain report regeneration updates HTML and local browser assets. With `--refresh-plots`, Shuck
-plots saved combined orders, correction and model tables, and the merged spectrum. It writes
-companion PNGs and retains the originals. Subsequent reports use companions whose source file
-sizes, modification times and relevant display metadata still match. Full calibration images,
+plots saved combined orders, correction and model tables, and the merged spectrum. Each
+diagnostic uses one current PNG beside its JSON, including in a flat archive. The writer
+stages a replacement before updating that path. An unchanged file keeps its timestamp.
+The reduction manifest continues to identify the same diagnostic. Full calibration images,
 extraction profiles and native detector previews used by the other plot writers are not all
 stored in the final FITS spectra. Archives retain those original figures. A report-writing
 failure leaves the scientific outputs available for a later `shuck qa FILE.shuck` retry.
+
+For older reports Shuck can select a matching display in `refreshed/` or
+`spectral-plots/` when the canonical PNG has no current display signature.
+It checks the recorded source filenames, sizes, modification times and heading
+metadata. An explicit refresh retires an old copy only after writing the current
+PNG and matching its inputs. Unverified copies, symlinks and old paths explicitly
+listed in a run manifest stay in place for review. The two reductions of a night
+with different background methods each have their own QA and provenance.
+
+### Interactive spectral views
+
+The science page and larger standalone pages use the same local viewer. The browser
+loads Plotly and the data scripts as each figure approaches the viewport. The merged
+payload is shared between views. The absolute comparison adds the individual
+corrected orders and the saved pair measurements. Classic script tags work under
+`file://` without a web server, cross-origin fetch or a local JSON request. All
+links are relative. The pinned Plotly Python wheel supplies the browser bundle and
+MIT license. The standalone HTML needs the rest of the QA directory.
+
+Data scripts encode native wavelength, flux and formal uncertainty as little-endian
+binary64 and masks as 16-bit patterns in base64. The browser derives S/N from the
+same sample. Hover values come from these arrays, independently of rendering precision.
+WebGL draws the lines where available, with SVG as a fallback. A gap separates
+nonfinite values, flagged pixels, invalid uncertainties and steps larger than twice
+the median positive absolute wavelength step in each spectrum. Isolated valid
+samples have point markers. Display arrays include separators. Saved arrays are
+unchanged. The full finite wavelength extent includes masked ends.
+
+**Initial limits.** Pool the native samples for the plotted flux axis. The merged
+viewer uses the merge alone. The absolute comparison uses all corrected orders and
+the merge together in erg s⁻¹ cm⁻² Å⁻¹. Each valid sample contributes once per
+plotted spectrum. Keep zero mask, finite wavelength, flux and error, and positive
+error. Select wavelengths strictly inside the existing J3/Kgas ATRAN >0.90 intervals
+when they contain at least 100 valid samples and at least 10% of the valid set.
+With insufficient or unknown coverage, use all valid samples. A low S/N or negative
+flux never disqualifies a sample. The selection describes a reference atmosphere.
+
+Use the 0.1st and 99.5th percentiles with linear interpolation and add 12% of their
+separation at each end. Keep both percentile ranks at least one sample in from the
+ends to resist isolated spikes in shorter arrays. With fewer than 20 samples, pad
+the selected extrema instead. For a constant or nearly constant level (span ≤10⁻¹²
+times the largest absolute endpoint), pad by 12% of that absolute level, using one
+as the scale at zero. An empty selection gives an empty panel labeled “No valid
+samples” with limits −1 to 1. Broad or asymmetric distributions use the same rule.
+The uncertainty panel starts at zero and uses its own padded upper limit from the
+same selection. The S/N panel uses all valid ratios.
+
+The annotations count valid samples below and above the default flux limits.
+**Full range** includes all valid extrema with 4% padding. **Reset** returns to
+the original wavelength and flux ranges. Zoom and pan operate on the shared
+wavelength axis and the selected vertical axis. The uncertainty panel is optional.
+Click to toggle an order or the merge, or Shift-click to isolate a trace. Selecting
+a shaded overlap isolates the pair and merge with local flux limits. **Largest
+mismatch** uses the largest absolute measured median difference. The static detail
+panel retains its own scale and ±1σ bands.
+
+**Export PNG** snapshots the plot at twice its displayed dimensions, preserving
+the current limits, visible traces, panel layout and axis units. A detached canvas
+adds the target, mode, stage and the available observation details from the viewer
+heading. These include date, exposure count, total integration time, mean airmass
+and merged median S/N. The color key follows the visible traces. Export leaves the
+live plot and report files unchanged. The **PNG** and optional **Full-range PNG**
+links open the standalone Matplotlib views, independent of the interactive controls.
+
+**Currency and portability.** A successful `shuckit` builds the views. Use
+`shuck qa FILE.shuck --refresh-plots` on older nights. It updates the current PNGs,
+reuses valid overlap measurements and generates missing scientific diagnostics.
+Plain `shuck qa FILE.shuck` selects saved artifacts
+without calculating diagnostics. Display signatures include source names, sizes,
+nanosecond timestamps, SHA-256 content digests, observation metadata, diagnostic
+context, transmission-window digest and versioned display settings. The absolute
+PNG carries both the scientific `Shuck-QA` signature from the JSON and a separate
+`Shuck-Display` signature for the rendering. Interactive
+signatures add the viewer version, asset digests and dependency version. The
+generator checks the script contents and associated HTML. The PNG remains the
+fallback for missing, unsupported, stale or disabled interactive views.
+
+Rerun the report command after changing the saved products. An already open or
+copied HTML page cannot check FITS currency. A copied QA directory contains native
+science data. Some browser policies block local scripts or graphics acceleration.
+SVG can be slower on long spectra. Dense blends can obscure individual traces until
+zoomed, and formal errors omit systematic uncertainties. The atlas and percentile
+limits can still exclude real features. Check the full range before interpreting
+an apparent cutoff. [Validation and timing](VALIDATION_PLAN.md#spectral-viewer-validation)
 
 ## Deliberately unsupported in v0.1
 
 Other iSHELL modes, A-B source extraction, extended sources, multiple apertures, thermal-mode sky
 wavecals, adaptive extraction parameters, xcombspec shifting/pruning/shape correction, xtellcor
-residual shift fitting, xcleanspec, and GUI interaction.
+residual shift fitting, xcleanspec, and interactive intervention in numerical reduction.
 
 ### Scientific quality assessment
 

@@ -58,3 +58,13 @@ unsupported instrument modes are likewise not runtime dependencies and are not b
 Any bundled files carrying separate copyright, license, or attribution notices remain subject to
 those notices. Nothing in shuck's MIT License supersedes third-party rights in the bundled
 scientific data.
+
+## Plotly.js
+
+The spectral viewers use Plotly.js 3.7.0, copyright 2012–2026 Plotly, Inc.
+Shuck uses the unmodified browser bundle from the Plotly Python 6.9.0 wheel.
+The report generator copies it once to `qa/assets/plotly.min.js`, retaining its embedded
+notices, and copies the accompanying MIT license to `qa/assets/plotly-LICENSE.txt`.
+Keep both files when distributing a report. The bundle is supplied by the installed
+dependency and is absent from the Shuck source tree.
+[Upstream license](https://github.com/plotly/plotly.js/blob/v3.7.0/LICENSE)

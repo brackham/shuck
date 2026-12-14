@@ -73,9 +73,15 @@ To calculate the scientific diagnostics for an existing night, use
 shuck qa /path/to/night/night.shuck --refresh-plots
 ```
 
-This reads saved spectra and refreshes the figures and measurement sidecars under
-`qa/diagnostics/`. Plain report regeneration reuses current diagnostics. Both commands
-preserve the raw data and scientific FITS products. The reports open offline.
+This reads saved spectra, builds interactive views, and refreshes figures and scientific
+diagnostics under `qa/diagnostics/`. A successful `shuckit` builds the viewers automatically.
+Each plotted diagnostic has one current PNG beside its measurements. A plot refresh updates
+that file and removes verified older display copies. Calibration and individual
+extraction figures remain in place.
+
+Plain report regeneration selects current figures and measurements. Both commands preserve
+the raw data and scientific FITS products. Copy the whole `qa/` directory to share a
+report offline. It contains the native spectra, so treat it as observational data.
 [Report contents, metric definitions and legacy products](docs/PIPELINE_SPEC.md#night-qa-report)
 
 New reductions put the PNG and JSON pairs under `qa/diagnostics/`. To browse by category
@@ -90,6 +96,36 @@ shuck qa /path/to/night/night.shuck --organize
 
 Check the terminal for conflicts or unrecognized files. The extraction index also lists
 saved extraction diagnostics outside the current galleries.
+
+### Inspect spectral features
+
+Open a science group from the night overview. Drag a box around a line in **Zoom**
+mode. The merged flux density, formal uncertainty and S/N share one wavelength axis.
+Hover to read a native sample. Switch to **Pan** to drag either axis. **Uncertainty**
+toggles the error panel. All wavelengths are vacuum µm. Flux density and its uncertainty
+are in erg s⁻¹ cm⁻² Å⁻¹.
+
+The default flux range uses padded percentiles in high-transmission windows, without
+a cut on flux sign or S/N. The count above the plot tells you how many valid samples
+lie outside this view. Choose **Full range** to see the extremes or **Reset** to
+return to the initial view. Gaps remain gaps in both views.
+
+In the absolute-flux comparison, click an order number or **Merged** to toggle it.
+Shift-click to isolate it. Select an adjacent pair or **Largest mismatch** to expand
+an overlap and compare the two unnormalized orders with the merge. The standalone
+comparison PNG includes the formal-error bands and signed mismatch plot.
+
+**Export PNG** downloads your current zoom, visible orders and panels with the
+observational heading, units and a color key. The title and subtitle come from the
+viewer, including the median S/N for merged spectra. This leaves the report unchanged.
+
+Below the figure, **Open larger interactive view** opens a separate page. **PNG**
+opens the current standalone Matplotlib figure. **Full-range PNG** appears when valid
+flux lies outside the default limits. **QA measurements (JSON)** opens the saved
+measurements. With scripts disabled the PNGs remain visible.
+Plotly is installed with Shuck and copied locally with its [license](THIRD_PARTY_NOTICES.md#plotlyjs).
+Opening the report needs no Python, server, CDN or network connection.
+[Display policy and limitations](docs/PIPELINE_SPEC.md#interactive-spectral-views)
 
 ### Review ambiguous associations
 

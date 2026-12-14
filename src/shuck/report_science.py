@@ -35,9 +35,10 @@ from shuck.qa_orders import (
     transmission_windows,
 )
 from shuck.qa_paths import diagnostic_pair
-from shuck.qa_science_plots import absolute_plot, continuum_plot, exposure_plot
+from shuck.qa_science_plots import continuum_plot, exposure_plot
+from shuck.qa_spectral import FLUX_UNIT
 from shuck.report_data import Diagnostic
-from shuck.report_plots import read_orders, spectral_vectors
+from shuck.report_plots import read_orders, write_plot
 from shuck.resources import spextool_root
 
 STAGE = {
@@ -47,7 +48,6 @@ STAGE = {
     "assessment": "telluric",
 }
 VERSION = 1
-FLUX_UNIT = "erg s-1 cm-2 Angstrom-1"
 CONTRAST_LIMIT_PCT = 5
 MIN_COHERENT_ORDERS = 8
 MIN_SIGN_FRACTION = 0.8
@@ -233,15 +233,19 @@ def _calculate(night, group, standard, kind, image, signature):
         m["flags"] = modulation_flags(m, group.id)
         continuum_plot(orders, m, group, image, signature)
         return m
-    m = overlap_agreement(orders, bounds)
-    merged = None
-    merged_path = proc / f"{group.id}.merged.fits"
-    if merged_path.is_file():
-        with fits.open(merged_path, memmap=False) as h:
-            if h[0].header.get("SCIGRP", group.id) == group.id and "SPECTRUM" in h:
-                merged = spectral_vectors(h["SPECTRUM"], flux_unit=FLUX_UNIT)
-    absolute_plot(orders, merged, m, group, image, signature)
-    return m
+    # The spectral display writer draws the comparison once, using the saved metrics.
+    return overlap_agreement(orders, bounds)
+
+
+def _saved_diagnostic(sidecar, png, signature):
+    data = json.loads(sidecar.read_text(encoding="utf-8"))
+    if data["signature"] != signature:
+        raise ValueError("inputs or metric version changed")
+    if png is not None:
+        with Image.open(png) as im:
+            if im.info.get("Shuck-QA") != signature:
+                raise ValueError("figure and measurements differ")
+    return data
 
 
 def select_scientific_diagnostics(night, *, refresh):
@@ -263,7 +267,17 @@ def select_scientific_diagnostics(night, *, refresh):
             try:
                 standard = night.groups.get(group.standard)
                 provenance, signature = _provenance(night, group, standard, kind)
-                if refresh:
+                # A missing or outdated comparison image never invalidates current measurements.
+                data = None
+                if not refresh or kind == "absolute":
+                    try:
+                        data = _saved_diagnostic(
+                            sidecar, None if kind in ("assessment", "absolute") else png, signature
+                        )
+                    except (KeyError, ValueError, OSError, TypeError):
+                        if not refresh:
+                            raise
+                if data is None:
                     if prefix.parent.resolve() != prefix.parent:
                         raise ValueError("diagnostic directory follows a symlink")
                     prefix.parent.mkdir(parents=True, exist_ok=True)
@@ -275,17 +289,10 @@ def select_scientific_diagnostics(night, *, refresh):
                         staged.write_text(
                             json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8"
                         )
-                        if kind != "assessment":
-                            image.replace(png)
-                        staged.replace(sidecar)
-                else:
-                    data = json.loads(sidecar.read_text(encoding="utf-8"))
-                    if data["signature"] != signature:
-                        raise ValueError("inputs or metric version changed")
-                    if kind != "assessment":
-                        with Image.open(png) as im:
-                            if im.info.get("Shuck-QA") != signature:
-                                raise ValueError("figure and measurements differ")
+                        if kind not in ("assessment", "absolute"):
+                            write_plot(png, image)
+                        if not sidecar.is_file() or staged.read_bytes() != sidecar.read_bytes():
+                            staged.replace(sidecar)
                 group.scientific[kind] = Diagnostic(png, sidecar, data)
             except (KeyError, ValueError, OSError, TypeError) as exc:
                 group.issues.append(f"Scientific QA ({kind}) unavailable: {exc}.")

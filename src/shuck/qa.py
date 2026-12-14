@@ -18,6 +18,7 @@ from shuck.extraction.optimal import ExtractedExposure
 from shuck.merge import MergedSpectrum
 from shuck.qa_metadata import GroupObservation, Observation, order_median
 from shuck.qa_paths import writer_paths
+from shuck.qa_spectral import plot_line, plot_vectors, save_spectrum, spectral_view
 from shuck.telluric import TelluricCorrectedSpectrum, TelluricCorrection
 
 _matplotlib_cache = Path(tempfile.gettempdir()) / "shuck-matplotlib"
@@ -874,6 +875,7 @@ def draw_merge(
     observation: GroupObservation | None,
     *,
     png_metadata=None,
+    full_path=None,
 ):
     """Draw the saved merged flux and overlap regions for mc_mergespec QA."""
     good = (
@@ -883,15 +885,11 @@ def draw_merge(
         & (product.uncertainty > 0)
     )
     figure, axes = plt.subplots(2, 1, figsize=(12, 7), constrained_layout=True)
-    axes[0].plot(product.wavelength_micron[good], product.flux[good], linewidth=0.5)
-    flux_limits = _robust_y_limits(product.flux, ~good)
-    if flux_limits is not None:
-        axes[0].set_ylim(*flux_limits)
-    axes[1].plot(
-        product.wavelength_micron[good],
-        product.flux[good] / product.uncertainty[good],
-        linewidth=0.5,
-    )
+    wave, flux, sigma = plot_vectors(product)
+    plot_line(axes[0], wave, flux, linewidth=0.5)
+    view = spectral_view([product])
+    plot_line(axes[1], wave, flux / sigma, linewidth=0.5)
+    axes[1].set_xlim(*view.wavelength)
     for overlap in product.overlap_ranges:
         if overlap is not None:
             for axis in axes:
@@ -920,8 +918,10 @@ def draw_merge(
         "Merged spectrum",
         observation.subtitle(median_snr),
     )
-    figure.savefig(plot_path, dpi=180, metadata=png_metadata)
-    plt.close(figure)
+    try:
+        save_spectrum(figure, view, plot_path, full_path, png_metadata, dpi=180)
+    finally:
+        plt.close(figure)
     return {
         "orders": list(product.orders),
         "pixel_count": int(product.wavelength_micron.size),

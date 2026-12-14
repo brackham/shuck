@@ -190,5 +190,134 @@ Run the private saved-product regression with `SHUCK_QA_VALIDATION_NIGHT` set
 to the 260427 directory containing `spextool_reference/`. The independent
 260406 extraction regression uses `SHUCK_REFERENCE_DATA` as above. The latter
 matches all six saved array columns exactly across five exposures, 149 orders and
-154,094 order samples. Validation of scientific QA on 260428 and attribution
-of individual residual lines are follow-up work.
+154,094 order samples. The viewer checks below extend the sample to 260428. Attribution of
+individual residual lines remains follow-up work.
+
+## Spectral viewer validation
+
+Phase 1 of #16 uses the saved 260406 spectra, production and archived 260427
+reductions and independent 260428 spectra. No numerical stages run during this
+check. The sample comprises 17 science groups. For each group, decode the
+binary64 wavelength, flux and error vectors and 16-bit masks and compare them to
+the FITS tables, including masked and nonfinite entries. Check the PNG
+`Shuck-View` metadata against the corresponding viewer and compare every saved
+measurement sidecar before and after refreshing. The 34 comparisons agreed across
+994,360 native samples. A separate SHA-256 comparison covers raw and scientific
+FITS files.
+
+### Current PNGs and exports
+
+On disposable copies, verify the legacy display signatures against each reduction's
+own products and headings. Check combined FITS membership and scale order, telluric
+science and standard IDs, merged order lists, wavelength endpoints and sample counts,
+and the absolute comparison's measurement signature. Compare the new PNG pixels to
+the verified display copies before refreshing the observing directories. Repeat both
+the refresh and the ordinary build and compare file lists and SHA-256 digests.
+
+The four reductions had 83 matching copies across 32 combined spectra, 17 telluric
+corrections, 17 merges and 17 order comparisons. The replacement figures matched
+pixel for pixel. The four reports now have 374 current figures and 34 full-range
+figures. All 4,308 relative references, including fragments and viewer scripts,
+and 604 run manifest paths resolved. SHA-256 checks found no changes to the
+995 FITS files, 391 QA measurement files or four run summaries. Repeated
+regeneration gave identical file lists and contents.
+
+In offline Chrome, compare viewer screenshots at the same viewport before and
+after the change. The two viewers for each of HAT-P-12 J3, TOI-3884 Kgas and
+the two WASP-80 Kgas reductions were pixel-identical. Check the downloaded
+title, subtitle and visible trace key. Compare the image below the heading to
+a Plotly snapshot at the same dimensions after zooming and hiding uncertainty,
+isolating one order and selecting a measured overlap.
+
+### Choice of display limits
+
+Tested ranges on the 260428 HAT-P-12 J3 merge are expressed in units of the
+median flux in the high-transmission windows. The last column counts **only**
+valid high-transmission samples outside the padded range, out of 12,225.
+
+| Selection | Percentiles | Padding | Width / median | Clear samples outside |
+| --- | --- | ---: | ---: | ---: |
+| All valid, former merge display | 1–99 | 10% | 32.70 | 0 |
+| ATRAN windows | 1–99 | 10% | 1.09 | 140 |
+| ATRAN windows | 0.5–99.5 | 12% | 1.38 | 65 |
+| ATRAN windows | 0.1–99.9 | 15% | 2.46 | 6 |
+| ATRAN windows | 0.05–99.95 | 10% | 2.51 | 5 |
+| ATRAN windows | 0.02–99.98 | 10% | 2.94 | 1 |
+| **Adopted windows** | **0.1–99.5** | **12%** | **1.79** | **37** |
+
+The more inclusive lower tail preserves deeper absorption. The 99.9th percentile
+gave the noisy production K2-198 J3 absolute comparison a width of about seven
+median fluxes. The adopted upper tail brings that width below three. This choice
+trades some visibility of positive spikes for continuum detail. It sets no
+scientific threshold.
+
+For HAT-P-12 J3 the new flux limits are 5.89 × 10⁻¹⁷ to 2.32 × 10⁻¹⁴
+erg s⁻¹ cm⁻² Å⁻¹. Of 16,651 valid samples, 458 lie below and 827 above.
+The full view reveals −2.03 × 10⁻¹⁰ near 1.35584 µm and +4.26 × 10⁻¹⁰
+near 1.36286 µm. After two box zooms, the hover readout at 1.312580738 µm
+agreed with the native sample, including flux 2.047970 × 10⁻¹⁵, error
+5.2633 × 10⁻¹⁶ and S/N 3.891.
+
+Inspect WASP-80 Kgas in both 260427 reductions. The archived center depression
+remains visible across the order sequence (−8.27% stack contrast, 3.30% median
+absolute disagreement). The largest measured mismatch is −5.86% in orders
+218/219 across 127 samples. Production gives −1.50% contrast and 0.89%
+median disagreement. Inspect the separate overlap detail, the unnormalized
+orders and the existing continuum diagnostic together. Also check the Kgas
+slope of HAT-P-12, WASP-80 J3 and both TOI-3884 modes.
+
+### Local performance
+
+The following are single-workstation measurements, with sizes in MiB. The three
+sizes give the archive before interactive QA, the first viewer build with duplicate
+PNGs, and the current build with one default PNG per diagnostic.
+Timings are in-process wall seconds for a full QA plot refresh and the subsequent
+plain report build before and after introducing the viewers. Baselines used
+disposable copies. Filesystem caching and concurrent workloads vary.
+
+| Reduction | QA before → viewers → current | Interactive directory | Refresh before → viewers (s) | Plain before → viewers (s) |
+| --- | ---: | ---: | ---: | ---: |
+| 260406 | 32.49 → 49.62 → 41.92 | 7.68 | 29.75 → 34.52 | 0.15 → 0.28 |
+| 260427 production | 79.79 → 100.79 → 90.49 | 10.04 | 52.87 → 69.11 | 0.43 → 0.46 |
+| 260427 reference | 46.25 → 67.04 → 56.96 | 10.04 | 52.25 → 50.40 | 0.33 → 0.29 |
+| 260428 | 28.28 → 46.42 → 40.59 | 5.31 | 29.26 → 29.28 | 0.21 → 0.22 |
+
+The single Plotly asset costs 4.63 MiB per report. Native payloads are
+0.65–1.03 MiB per merge and 0.82–1.33 MiB for the additional orders.
+Consolidation saved about 34 MiB across the four reports.
+
+For the browser check use headless Chrome, offline, at 1440 × 1000. Measure
+navigation through the load event (median of four visits), then time each
+lazy script insertion through the interactive figure becoming visible. The
+merge loads the bundle. Scroll to initialize the comparison. The final column
+gives the median time for six wavelength zoom/pan updates through the next
+animation frame. These timings exclude user gestures and final GPU presentation.
+
+| Science page | Load before → after (ms) | Merge / comparison initialization (ms) | Merge / comparison updates (ms) |
+| --- | ---: | ---: | ---: |
+| 260406 TOI-3884 J3 | 20.6 → 24.1 | 436 / 207 | 11.5 / 16 |
+| 260427 production WASP-80 Kgas | 19.3 → 26.1 | 1245 / 220 | 16 / 17 |
+| 260427 reference WASP-80 Kgas | 27.3 → 24.3 | 1206 / 221 | 16 / 16.5 |
+| 260428 HAT-P-12 J3 | 14.8 → 24.5 | 1251 / 220 | 16 / 16.5 |
+
+With both plots loaded, Chrome reported 38–42 MiB used JavaScript heap. This
+excludes GPU memory. In an isolated three-panel HAT-P-12 trial, SVG initialized
+in 264 ms and WebGL in 539 ms. Median updates took 141 ms with SVG and 12 ms
+with WebGL. This motivated WebGL with lazy loading, one shared wavelength axis
+and a fallback to SVG. Check other browsers and graphics drivers before
+extrapolating. Interactive timings have no counterpart in the original PNG report.
+
+### Reproduction
+
+Install the development extras and Chrome, then run the optional browser test.
+It opens a copied QA directory without a server, exercises zoom, pan, reset,
+range selection, hover, uncertainty, order visibility and export, and checks
+the fallback with missing scripts and with JavaScript disabled.
+
+```bash
+SHUCK_QA_BROWSER=chrome pytest -q tests/unit/test_spectral_viewers.py
+SHUCK_QA_VALIDATION_NIGHT=/path/to/260427 pytest -m regression tests/regression/test_saved_qa_reference.py
+```
+
+The saved-product tests look for the sibling 260428 directory and the
+`260427/spextool_reference` archive. They do not invoke the reduction pipeline.

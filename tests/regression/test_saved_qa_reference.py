@@ -44,3 +44,25 @@ def test_saved_wasp80_and_failed_k23():
             assert len(flags) == 2 and all(".00014.a." in f["subject"] for f in flags)
         else:
             assert not flags and not any(".00014.a." in r["name"] for r in rows)
+
+
+@pytest.mark.regression
+def test_saved_hatp12_j3_view():
+    """The archived low-transmission tail must remain reachable at full resolution."""
+    from shuck.qa_spectral import spectral_view
+    from shuck.report_plots import SavedOrder, spectral_vectors
+
+    location = os.environ.get("SHUCK_QA_VALIDATION_NIGHT")
+    if not location:
+        pytest.skip("set SHUCK_QA_VALIDATION_NIGHT to 260427 next to 260428")
+    product = Path(location).parent / "260428/proc/HATP12_J3.merged.fits"
+    if not product.is_file():
+        pytest.skip("requires the independent saved 260428 J3 spectrum")
+    with fits.open(product, memmap=False) as hdus:
+        s = SavedOrder(0, *spectral_vectors(hdus["SPECTRUM"]))
+    view = spectral_view([s])
+    assert s.flux.size == 19635 and view.total == 16651 and view.selected == 12225
+    assert view.flux[0] < s.flux[9613] < 1.29e-14 < view.flux[1] < 3e-14
+    assert s.wavelength_micron[9613] == pytest.approx(1.312580738, abs=1e-9)
+    assert view.full[0] < -2e-10 and view.full[1] > 4.26e-10
+    assert (view.below, view.above) == (458, 827)

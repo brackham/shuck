@@ -209,7 +209,7 @@ def test_shuckit_runs_report_only_after_science(archive, monkeypatch, capsys):
     assert "shuck qa" in capsys.readouterr().err
 
 
-def test_refresh_merged_from_saved_arrays_preserves_originals(archive):
+def test_refresh_legacy_merge_updates_png_beside_unchanged_measurements(archive):
     root = archive.source_path.parent
     qa = root / "qa"
     fits_path = root / "proc/visit 1.merged.fits"
@@ -232,12 +232,10 @@ def test_refresh_merged_from_saved_arrays_preserves_originals(archive):
     fits.HDUList([primary_hdu, table]).writeto(fits_path)
     original = hashes([fits_path, qa / "merge_visit 1.json"])
     generate_report(archive, refresh_plots=True)
-    assert (qa / "diagnostics/merge/refreshed/merge_visit 1.png").stat().st_size > 1000
+    assert (qa / "merge_visit 1.png").stat().st_size > 1000
     generate_report(archive)
-    assert (
-        "diagnostics/merge/refreshed/merge_visit%201.png"
-        in (qa / "science/visit 1.html").read_text()
-    )
+    assert 'href="../merge_visit%201.png">PNG</a>' in (qa / "science/visit 1.html").read_text()
+    assert not list(qa.rglob("refreshed"))
     assert hashes(original) == original
 
 
@@ -469,6 +467,8 @@ def test_scientific_companions_from_legacy_products(archive):
     product = qa / "science/visit 1.html"
     content = product.read_text()
     assert content.index('id="merged"') < content.index('id="absolute"')
+    assert 'href="../combination_visit%201.png">PNG</a>' in content
+    assert not list(qa.rglob("refreshed"))
     assert "Coherent order modulation" in content and "Experimental" in content
     assert "Coherent order modulation" in (qa / "index.html").read_text()
     assert 'href="#extractions"' in content
