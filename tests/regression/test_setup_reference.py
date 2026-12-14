@@ -85,15 +85,43 @@ def test_setup_inventory(tmp_path, night, science, standards, sky, exclusion):
     draft = build_setup_summary(first)
     assert draft["counts"]["b_beam"] == sky
     assert draft["counts"]["unresolved_roles"] == 0
-    assert draft["counts"]["decisions"] == {"260406": 3, "260427": 8, "260428": 4}[night]
+    assert draft["counts"]["decisions"] == {"260406": 6, "260427": 6, "260428": 4}[night]
+    choices = {p["comb_id"]: p["matching"] for p in draft["products"]}
+    assert (
+        sum(len(c["candidates"]) for c in choices.values())
+        == {"260406": 5, "260427": 13, "260428": 5}[night]
+    )
+    assert {k for k, c in choices.items() if c["status"] == "automatic"} == {
+        "260406": {"WASP107_J3"},
+        "260427": {"K2_3_Kgas", "K2_198_Kgas"},
+        "260428": {"WASP_80_J3"},
+    }[night]
+    for row in reviewed.data:
+        if row.frametype is FrameType.SCIENCE:
+            assert choices[row.comb_id]["recommendation"] == row.telluric_group
+    if night == "260406":
+        assert choices["HD_106965_Kgas_science"]["status"] == "unresolved"
+    if night == "260427":
+        top, alternative = choices["K2_198_J3"]["candidates"]
+        assert top["delta_airmass"] == pytest.approx(-0.13525)
+        assert alternative["separation_deg"] == pytest.approx(100.7027, abs=0.0001)
+        assert len(alternative["visit_pairs"]) == 2
+        hip = choices["WASP_80_J3"]["candidates"][0]
+        assert [pair["delta_min"] for pair in hip["visit_pairs"]] == pytest.approx(
+            [-63.219, -28.997], abs=0.001
+        )
     assert sorted(i for c in draft["concerns"] for i in c["note_indices"]) == list(
         range(len(first.review_notes))
     )
     if night == "260428":
         assert {c["scope"] for c in draft["concerns"] if c["category"] == "telluric"} == {
             "HATP12_J3",
-            "WASP_80_J3",
+            "HATP12_Kgas",
         }
+        assert [
+            choices[k]["candidates"][0]["delta_airmass"]
+            for k in ("HATP12_J3", "HATP12_Kgas", "WASP_80_J3")
+        ] == pytest.approx([0.33843, -0.21117, 0.084], abs=0.00001)
         assert "arc_off" in render_markdown(draft)
         assert draft["calibrations"][1]["arc_off"] == [arc.header.path.name]
         assert [d["id"] for d in draft["darks"] if d["used"]] == ["D10", "D11", "D12"]
@@ -104,6 +132,29 @@ def test_setup_inventory(tmp_path, night, science, standards, sky, exclusion):
     assert build_setup_summary(rerun) == draft
     first.overrides_path.write_bytes(rules.read_bytes())
     resolved = build_setup_control(scratch)
+    assert first.overrides_path.read_bytes() == rules.read_bytes()
+    assert resolved == build_setup_control(raw)
+    summary = build_setup_summary(resolved)
+    if night == "260406":
+        # The saved rules correct roles and an exclusion only. Require confirmation
+        # of the two long gaps, then verify full equality with the archived plan.
+        assert {p["comb_id"] for p in summary["products"] if not p["matching"]["selected"]} == {
+            "TOI3884_J3",
+            "WASP107_Kgas",
+        }
+        for row, ref in zip(resolved.control.data, reviewed.data, strict=True):
+            assert (
+                row == replace(ref, telluric_group=None)
+                if ref.comb_id in {"TOI3884_J3", "WASP107_Kgas"}
+                else row == ref
+            )
+        with first.overrides_path.open("a") as f:
+            f.write(
+                '\n[associations."TOI3884_J3"]\ntelluric_group="HD_106965_J3"\n'
+                '[associations."WASP107_Kgas"]\ntelluric_group="HD_106965_Kgas"\n'
+            )
+        resolved = build_setup_control(raw)
+        assert build_setup_summary(resolved)["counts"]["decisions"] == 1
     # The two production plans opted into on_slit separately from setup.
     assert resolved.control.extraction.background_method == "spextool"
     assert (
@@ -116,11 +167,8 @@ def test_setup_inventory(tmp_path, night, science, standards, sky, exclusion):
         )
         == reviewed
     )
-    assert first.overrides_path.read_bytes() == rules.read_bytes()
-    assert resolved == build_setup_control(raw)
-    summary = build_setup_summary(resolved)
     assert summary["counts"]["blocks"] == {"260406": 8, "260427": 11, "260428": 6}[night]
-    assert summary["counts"]["decisions"] == int(night == "260406")
+    assert summary["counts"]["decisions"] == (3 if night == "260406" else 0)
     assert sum(p["active"] for p in summary["products"]) == science
     assert sum(p["active"] for p in summary["standards"]) == standards
     cuts = [r for r in summary["exposures"].values() if r["exclusion"] == "exclusion"]
@@ -132,7 +180,11 @@ def test_setup_inventory(tmp_path, night, science, standards, sky, exclusion):
     for item in summary["products"] + summary["standards"]:
         group = [r for r in reviewed.data if r.comb_id == item["comb_id"]]
         assert item["files"] == [r.filename for r in group]
+        if group[0].frametype is FrameType.SCIENCE:
+            assert item["matching"]["recommendation"] == group[0].telluric_group
+            assert not item["matching"]["visit_conflict"]
         if night != "260406" and group[0].frametype is FrameType.SCIENCE:
+            assert item["matching"]["status"] == "explicit"
             (assignment,) = item["assignments"]["telluric_group"]
             assert assignment["value"] == group[0].telluric_group
             assert assignment["source"] == f'[associations."{item["comb_id"]}"]'

@@ -170,10 +170,13 @@ method and fallback count (`STDBG`, `STDBGF`).
 - one standard combination group per science combination group
 - do not run the optional residual `Find Shifts` step
 
-Setup proposes a telluric assignment when there is exactly one compatible same-mode standard
-group with a different target label. Use persistent association overrides when several groups
-qualify or the sole standard and science labels match after formatting normalization.
-See the [setup override specification](CONTROL_FILE_SPEC.md#setup-overrides-and-observing-log).
+Setup ranks active, matching-mode and matching-slit groups independently of stellar
+parameters. Automatic pairing requires complete, consistent pointing, time and airmass
+evidence, a clear preference across visits and differences within 0.1 airmass, 60 min
+and 30° even for a sole candidate. The [matching policy](CONTROL_FILE_SPEC.md#telluric-matching)
+defines the score, ambiguity checks and explicit override precedence. This is a Shuck
+setup policy. Only the association in the control file enters reduction. Both the
+numerical correction and the post-reduction QA criteria below are unchanged.
 
 ### Merge orders
 

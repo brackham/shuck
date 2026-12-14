@@ -197,9 +197,35 @@ Opening the report needs no Python, server, CDN or network connection.
 
 ### Review ambiguous associations
 
-When setup finds several compatible standard groups, it leaves the affected telluric assignments
-blank and lists the candidates in the generated plan. Use the observing log and the exact IDs in
-the plan to record a reviewed choice in `night.overrides.toml`.
+Read **Telluric matching** in `night.setup.md`. Setup compares active standards in the
+same mode and slit, using every contributing visit. Lower scores favor similar airmass
+and time, with a smaller contribution from sky separation. Signs are standard minus
+science. Neither integration time nor a catalog name establishes suitability.
+
+For example, these rows come from two April 27 draft tables.
+
+| Science | Candidate | Δ airmass | Δ min | Sky (°) | Score | Rank | Decision |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| K2_198_Kgas | HD_106965_Kgas | −0.018 | −39.7 | 16.4 | 0.98 | 1 | Automatic |
+| K2_198_Kgas | HIP190367_Kgas | −0.002 | +118.0 | 100.7 | 2.82 | 2 | Alternative |
+| K2_198_J3 | HD_121968_J3 | −0.135 | +36.9 | 11.4 | 2.06 | 1 | Recommended |
+| K2_198_J3 | HIP190367_J3 | −0.460 | +107.1 | 100.7 | 7.23 | 2 | Alternative |
+
+The Kgas winner is much closer in time and direction. The J3 leader exceeds the 0.1
+airmass review limit. **Recommended** alone leaves `telluric_group` blank, even with
+one candidate. Check the visit differences, recording quality, stellar identity and
+B, V and radial velocity. Even an automatic pairing can need stellar inputs. To confirm
+the J3 pairing, add the following to `night.overrides.toml` and rerun setup.
+
+```toml
+[associations."K2_198_J3"]
+telluric_group = "HD_121968_J3"
+```
+
+A reviewed choice stays explicit even when it differs from rank one. A small score
+difference or conflicting visits also require review. See the [policy and limits](docs/CONTROL_FILE_SPEC.md#telluric-matching)
+and [three-night comparison](docs/VALIDATION_PLAN.md#telluric-matching-in-setup).
+The following example combines an association with calibration and dark rules.
 
 ```toml
 [associations."Planet_J3"]
