@@ -81,3 +81,24 @@ figure[data-spectrum] {position:relative}
   .interactive .viewer {display:none}
   .interactive > a {display:block}
 }
+#continuum figure img {aspect-ratio:auto 12 / 9.5}
+#telluric figure img {aspect-ratio:auto 15 / 9}
+#combination figure img {aspect-ratio:auto 12 / 8}
+#extractions figure img {aspect-ratio:auto 13 / 8.5}
+.viewer.telluric .spectrum,.viewer.continuum .spectrum,.viewer.exposures .spectrum {
+  height:clamp(655px,72vh,940px)
+}
+.standalone .viewer:is(.telluric,.continuum,.exposures) .spectrum {height:max(660px,calc(100vh - 330px))}
+.viewer .scales {columns:2; overflow-wrap:anywhere; font-variant-numeric:tabular-nums}
+.viewer.exposures .readout {min-height:54px}
+.viewer .geometry {display:inline-flex; align-items:center; gap:5px; margin-left:8px}
+.viewer .geometry b {font-size:1.12em}
+.viewer .readout {overflow-wrap:anywhere}
+@media (max-width:700px) {
+  .viewer .scales {columns:1}
+  .viewer .readout {min-height:68px}
+  .viewer .geometry {margin:0}
+}
+
+.viewer .wavelength-guide {position:absolute; border-left:1px dashed #18374499; pointer-events:none}
+.viewer:is(.telluric,.continuum,.combination) .orders button {padding-inline:6px}

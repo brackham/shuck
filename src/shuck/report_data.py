@@ -58,7 +58,8 @@ class Viewer:
     page: Path
     payload: Path
     signature: str
-    merged: Viewer | None = None
+    sources: dict[str, tuple[Path, str]] = field(default_factory=dict)
+    gallery: Path | None = None
 
 
 @dataclass

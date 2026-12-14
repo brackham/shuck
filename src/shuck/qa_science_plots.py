@@ -7,7 +7,7 @@ import numpy as np
 
 from shuck.qa import _heading, _robust_y_limits, plt
 from shuck.qa_metadata import fmt
-from shuck.qa_orders import PHASE, valid
+from shuck.qa_orders import PHASE
 from shuck.qa_spectral import plot_line, plot_vectors, save_spectrum, spectral_view
 
 FLUX = "Flux density (erg s⁻¹ cm⁻² Å⁻¹)"
@@ -40,20 +40,23 @@ def _limits(ax, sequences):
         ax.set_ylim(*limits)
 
 
-def exposure_plot(rows, flags, group, output, signature):
+EXPOSURE_FIELDS = (
+    ("snr", "Extracted S/N"),
+    ("scale", "Combination scale"),
+    ("airmass", "Airmass"),
+    ("fwhm", "Spatial FWHM (″)"),
+    ("aperture", "Aperture position (″)"),
+    ("trace", "Trace RMS (″)"),
+    ("background", "Background (DN/s)"),
+    ("displacement", "Slit displacement (″)"),
+    ("invalid_pct", "Invalid samples (%)"),
+)
+
+
+def exposure_plot(rows, flags, group, output, signature, *, display=None):
     """Plot exposure measurements from the mc_extpsspec and xcombspec stages."""
     fig, axes = plt.subplots(3, 3, figsize=(13, 8.5), sharex=True, layout="constrained")
-    fields = [
-        ("snr", "Extracted S/N"),
-        ("scale", "Combination scale"),
-        ("airmass", "Airmass"),
-        ("fwhm", "Spatial FWHM (″)"),
-        ("aperture", "Aperture position (″)"),
-        ("trace", "Trace RMS (″)"),
-        ("background", "Background (DN/s)"),
-        ("displacement", "Slit displacement (″)"),
-        ("invalid_pct", "Invalid samples (%)"),
-    ]
+    fields = EXPOSURE_FIELDS
     styles = {
         "Measured": ("o", COLORS[2]),
         "Fallback": ("^", COLORS[1]),
@@ -121,7 +124,7 @@ def exposure_plot(rows, flags, group, output, signature):
         subtitle += " · Planned members"
     if len(timed) != len(rows):
         subtitle += f" · UTC unavailable for {len(rows) - len(timed)}"
-    _finish(fig, group, "Exposure quality", subtitle, output, signature)
+    _finish(fig, group, "Exposure quality", subtitle, output, signature, display=display)
 
 
 def absolute_plot(orders, merged, metrics, group, output, signature, *, display, full_path=None):
@@ -205,21 +208,24 @@ def absolute_plot(orders, merged, metrics, group, output, signature, *, display,
     )
 
 
-def continuum_plot(orders, metrics, group, output, signature):
+def continuum_plot(
+    orders, metrics, group, output, signature, *, display=None, full_path=None, view=None
+):
     """Plot the issue 11 continuum estimates and phase profiles of xtellcor orders."""
     fig, axes = plt.subplots(3, 1, figsize=(12, 9.5), layout="constrained")
     top, folded, contrast = axes
-    usable = []
     for i, o in enumerate(orders):
         color = COLORS[i % len(COLORS)]
-        ok = valid(o)
-        usable.append(o.flux[ok])
-        top.plot(
-            o.wavelength_micron, np.where(ok, o.flux, np.nan), lw=0.45, color=color, alpha=0.65
-        )
+        wave, flux, _ = plot_vectors(o)
+        plot_line(top, wave, flux, lw=0.45, color=color, alpha=0.65)
         top.plot(metrics["bin_wavelength_um"][i], metrics["continuum"][i], color="black", lw=1.3)
-        folded.plot(PHASE, 100 * (metrics["profiles"][i] - 1), lw=0.7, color="#477592", alpha=0.28)
-    _limits(top, usable)
+        folded.plot(
+            PHASE,
+            100 * (np.asarray(metrics["profiles"][i], float) - 1),
+            lw=0.7,
+            color="#477592",
+            alpha=0.28,
+        )
     top.set(
         xlabel="Vacuum wavelength (µm)",
         ylabel=FLUX,
@@ -227,13 +233,20 @@ def continuum_plot(orders, metrics, group, output, signature):
     )
     folded.fill_between(
         PHASE,
-        100 * (metrics["q16"] - 1),
-        100 * (metrics["q84"] - 1),
+        100 * (np.asarray(metrics["q16"], float) - 1),
+        100 * (np.asarray(metrics["q84"], float) - 1),
         color="#578599",
         alpha=0.23,
         label="16th–84th percentiles across orders",
     )
-    folded.plot(PHASE, 100 * (metrics["stack"] - 1), "o-", color="#183d54", ms=4, label="Median")
+    folded.plot(
+        PHASE,
+        100 * (np.asarray(metrics["stack"], float) - 1),
+        "o-",
+        color="#183d54",
+        ms=4,
+        label="Median",
+    )
     folded.legend(fontsize=9)
     folded.set(xlabel="Fractional position along order", ylabel="Continuum residual (%)")
     contrast.axhline(0, color="gray", lw=0.8)
@@ -259,4 +272,7 @@ def continuum_plot(orders, metrics, group, output, signature):
         + f" · Span {fmt(metrics['span_pct'], 2)}%",
         output,
         signature,
+        display=display,
+        view=view or spectral_view(orders),
+        full_path=full_path,
     )

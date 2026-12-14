@@ -17,6 +17,7 @@ from shuck.combine import CombinedSpectrum
 from shuck.extraction.optimal import ExtractedExposure
 from shuck.merge import MergedSpectrum
 from shuck.qa_metadata import GroupObservation, Observation, order_median
+from shuck.qa_panels import draw_order, order_panels, save_panels
 from shuck.qa_paths import writer_paths
 from shuck.qa_spectral import plot_line, plot_vectors, save_spectrum, spectral_view
 from shuck.telluric import TelluricCorrectedSpectrum, TelluricCorrection
@@ -641,32 +642,22 @@ def write_combination_qa(
     return plot_path, metrics_path
 
 
-def draw_combination(orders, scale_order, plot_path, observation, *, png_metadata=None):
+def draw_combination(
+    orders, scale_order, plot_path, observation, *, png_metadata=None, full_path=None, view=None
+):
     """Draw the saved order spectra using the xcombspec QA convention."""
     figure, axes = plt.subplots(2, 1, figsize=(12, 8), constrained_layout=True)
     median_snr: dict[str, float] = {}
     finite_fraction: dict[str, float] = {}
-    normalized_fluxes: list[np.ndarray] = []
     for order in orders:
         good = (order.mask == 0) & np.isfinite(order.flux) & np.isfinite(order.uncertainty)
         finite_fraction[str(order.order)] = float(np.mean(good))
         if not np.any(good):
             continue
-        scale = np.nanmedian(order.flux[good])
-        normalized_flux = order.flux[good] / scale
-        axes[0].plot(
-            order.wavelength_micron[good],
-            normalized_flux,
-            linewidth=0.5,
-        )
-        normalized_fluxes.append(normalized_flux)
         snr = order.flux[good] / order.uncertainty[good]
         median_snr[str(order.order)] = float(np.nanmedian(snr))
-        axes[1].plot(order.wavelength_micron[good], snr, linewidth=0.5)
-    if normalized_fluxes:
-        limits = _robust_y_limits(np.concatenate(normalized_fluxes))
-        if limits is not None:
-            axes[0].set_ylim(*limits)
+        draw_order(axes[0], order, "flux", lw=0.5)
+        draw_order(axes[1], order, "snr", lw=0.5)
     axes[0].set(ylabel="Median-normalized flux", title="Combined orders")
     axes[1].set(xlabel="Wavelength (µm)", ylabel="Signal-to-noise")
     for axis in axes:
@@ -678,7 +669,7 @@ def draw_combination(orders, scale_order, plot_path, observation, *, png_metadat
         "Combined spectrum",
         f"{observation.subtitle(order_median(median_snr))} · Scale order {scale_order}",
     )
-    figure.savefig(plot_path, dpi=180, metadata=png_metadata)
+    save_panels(figure, axes, view or order_panels(orders), plot_path, full_path, png_metadata)
     plt.close(figure)
     return {
         "finite_fraction": finite_fraction,
@@ -745,6 +736,8 @@ def draw_telluric(
     difference,
     velocity,
     png_metadata=None,
+    full_path=None,
+    view=None,
 ):
     """Display saved xtellcor order spectra, response and modified Vega model."""
     figure, axes = plt.subplots(2, 2, figsize=(15, 9), constrained_layout=True)
@@ -754,9 +747,6 @@ def draw_telluric(
     correction_by_order = {order.order: order for order in multipliers}
     standard_by_order = {order.order: order for order in standards}
     vega_by_order = {order.order: order for order in models}
-    standard_fluxes: list[np.ndarray] = []
-    correction_fluxes: list[np.ndarray] = []
-    corrected_fluxes: list[np.ndarray] = []
     for order in science_orders:
         telluric_order = correction_by_order[order.order]
         standard_order = standard_by_order[order.order]
@@ -769,56 +759,18 @@ def draw_telluric(
         vega_good = np.isfinite(vega_order.flux) & (vega_order.flux > 0)
         standard_finite_fraction[str(order.order)] = float(np.mean(standard_good))
         if np.any(standard_good) and np.any(vega_good):
-            standard_scale = np.nanmedian(standard_order.flux[standard_good])
-            vega_scale = np.nanmedian(vega_order.flux[vega_good])
-            normalized_standard = standard_order.flux[standard_good] / standard_scale
-            normalized_vega = vega_order.flux[vega_good] / vega_scale
-            axes[0, 0].plot(
-                standard_order.wavelength_micron[standard_good],
-                normalized_standard,
-                color="tab:blue",
-                linewidth=0.35,
-            )
-            axes[0, 0].plot(
-                vega_order.wavelength_micron[vega_good],
-                normalized_vega,
-                color="tab:orange",
-                linewidth=0.35,
-            )
-            standard_fluxes.extend((normalized_standard, normalized_vega))
-        telluric_good = (telluric_order.mask == 0) & np.isfinite(telluric_order.flux)
-        axes[0, 1].plot(
-            telluric_order.wavelength_micron[telluric_good],
-            telluric_order.flux[telluric_good],
-            linewidth=0.5,
-        )
-        correction_fluxes.append(telluric_order.flux[telluric_good])
+            draw_order(axes[0, 0], standard_order, "standard", color="tab:blue", lw=0.35)
+            draw_order(axes[0, 0], vega_order, "model", color="tab:orange", lw=0.35)
+        draw_order(axes[0, 1], telluric_order, "response", lw=0.5)
         good = (order.mask == 0) & np.isfinite(order.flux) & np.isfinite(order.uncertainty)
         finite_fraction[str(order.order)] = float(np.mean(good))
         if not np.any(good):
             continue
-        scale = np.nanmedian(order.flux[good])
-        if scale != 0:
-            normalized_corrected = order.flux[good] / scale
-            axes[1, 0].plot(order.wavelength_micron[good], normalized_corrected, linewidth=0.5)
-            corrected_fluxes.append(normalized_corrected)
-        axes[1, 1].plot(
-            order.wavelength_micron[good],
-            order.flux[good] / order.uncertainty[good],
-            linewidth=0.5,
-        )
+        draw_order(axes[1, 0], order, "flux", lw=0.5)
+        draw_order(axes[1, 1], order, "snr", lw=0.5)
         median_snr[str(order.order)] = float(
             np.nanmedian(order.flux[good] / order.uncertainty[good])
         )
-    for axis, values in (
-        (axes[0, 0], standard_fluxes),
-        (axes[0, 1], correction_fluxes),
-        (axes[1, 0], corrected_fluxes),
-    ):
-        if values:
-            limits = _robust_y_limits(np.concatenate(values))
-            if limits is not None:
-                axis.set_ylim(*limits)
     axes[0, 0].plot([], [], color="tab:blue", label="Observed standard")
     axes[0, 0].plot([], [], color="tab:orange", label="Modified Vega")
     axes[0, 0].legend(loc="best")
@@ -845,7 +797,10 @@ def draw_telluric(
     if velocity is not None:
         fields.append(f"Vega shift {velocity:+.3f} km/s")
     _heading(figure, target, mode, "Telluric correction", " · ".join(fields))
-    figure.savefig(plot_path, dpi=180, metadata=png_metadata)
+    view = view or order_panels(
+        science_orders, standards=standards, models=models, multipliers=multipliers
+    )
+    save_panels(figure, axes.ravel(), view, plot_path, full_path, png_metadata)
     plt.close(figure)
     return {
         "standard_finite_fraction": standard_finite_fraction,

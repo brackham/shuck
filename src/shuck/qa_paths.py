@@ -10,6 +10,17 @@ from tempfile import TemporaryDirectory
 CALIBRATION_STAGES = ("flat", "wavecal", "rectification")
 SPECTRAL_STAGES = ("combination", "telluric", "merge")
 STAGES = (*CALIBRATION_STAGES, "extraction", *SPECTRAL_STAGES)
+DISPLAY_STAGES = {
+    "merge": "merge",
+    "absolute": "merge",
+    "combination": "combination",
+    "exposures": "combination",
+    "combined": "combination",
+    "telluric": "telluric",
+    "continuum": "telluric",
+    "corrected": "telluric",
+    "response": "telluric",
+}
 CATEGORIES = {
     "science": "Science products",
     "standard": "Telluric standards",
@@ -85,15 +96,15 @@ class QAPaths:
 
     def legacy_figures(self, kind, key):
         """Old display-only copies. New plots use the PNG beside the measurements."""
-        stage = "merge" if kind == "absolute" else kind
+        stage = DISPLAY_STAGES[kind]
         directory = self.prefix(stage, key).parent
         name = f"{kind}_{key}.png"
         return directory / "refreshed" / name, self.legacy_plots / name
 
     def spectral(self, kind, key, directory, suffix):
-        if kind not in ("absolute", "merge") or not basename(key):
+        if kind not in DISPLAY_STAGES or not basename(key):
             raise ValueError(f"Invalid spectral figure: {kind} {key!r}")
-        return self.stage_directory("merge") / directory / f"{kind}_{key}.{suffix}"
+        return self.stage_directory(DISPLAY_STAGES[kind]) / directory / f"{kind}_{key}.{suffix}"
 
     def report(self, category=None, key=None):
         directory = self.root if category is None else self.root / category

@@ -321,3 +321,111 @@ SHUCK_QA_VALIDATION_NIGHT=/path/to/260427 pytest -m regression tests/regression/
 
 The saved-product tests look for the sibling 260428 directory and the
 `260427/spextool_reference` archive. They do not invoke the reduction pipeline.
+
+## Interactive diagnostic validation
+
+Repeat the saved-product checks above on disposable copies of 260406, 260427
+production, its separate `spextool_reference` reduction and 260428. Compare the
+expanded report against the final version of Phase 1. Use the same control files
+and product timestamps. Never run a reduction to refresh the display.
+
+### Scientific inspection
+
+- Isolate order 402 in HAT-P-12 J3 and zoom the corrected panel to
+  1.3121–1.3142 µm. At 1.312580738 µm, the native corrected flux is
+  (2.047970 ± 0.52633) × 10⁻¹⁵ erg s⁻¹ cm⁻² Å⁻¹, or 0.162255 of the order median,
+  with S/N 3.891. The deeper standard dip farther to the red illustrates why
+  registration across panels matters. At 1.313713520 µm the standard reaches
+  0.1694 of its median while Vega stays close to unity. The multiplier reaches
+  1.9741 × 10⁻¹³ erg cm⁻² Å⁻¹ DN⁻¹. The nearby corrected S/N falls to about one.
+  Inspect this feature at full range or pan the multiplier axis upwards. The
+  correspondence alone does not identify a stellar line or prove a wavelength error.
+- Check that HAT-P-12 retains standard-minus-science airmass differences of +0.3384
+  (J3) and −0.2112 (Kgas). In production K2-198 J3 the standard S/N is 9.46 and
+  the corrected S/N is 9.13. For WASP-80 J3 on 260428 the values are 18.50 and
+  13.54. Inspect the standard and the correction together before interpreting
+  features in these spectra.
+- Compare the saved stack and dispersion in WASP-80 Kgas. In the archive all 28
+  orders have negative center-to-edge contrast. The stack contrast, span and
+  median absolute adjacent-order disagreement are −8.27%, 13.40% and 3.30%.
+  Production gives −1.50%, 4.00% and 0.89%. Only the archive triggers the
+  experimental advisory. Check TOI-3884 Kgas for a modest signal and K2-198 J3
+  for substantial scatter and incomplete bin coverage.
+- Select K2-3 exposure 00014 in the reference reduction. The 10:11:18.574655 UTC
+  start, S/N 0.0913 and scale 13.911 identify the same exposure in the summary,
+  both advisories and the linked gallery. Production has 14 members and excludes
+  00014. Across science and standards, 260427 production contains 7 measured
+  geometries and 68 fallbacks. On 260428 the counts are 6 and 18. The archive
+  and 260406 use fixed windows throughout. Verify that no fallback or fixed
+  window has a plotted displacement.
+
+### Browser and file checks
+
+Open a relocated copy with spaces, `#` and `&` in its path using `file://`. Verify
+that the PNG remains accessible when a payload is missing, JavaScript is disabled
+or an asset is stale. Disable WebGL to check the SVG path. At 390 pixels wide,
+inspect wrapped order controls and the single-column exposure layout. Compare the
+selected order, limits, headings, legend and dimensions before and after each PNG
+download. The two optional Chrome tests exercise the original and expanded views.
+
+Chrome 158, Playwright Firefox 162 and Playwright WebKit 27.2 loaded all four new
+standalone diagnostics and exported their selected views. Chrome was exercised
+offline throughout. Playwright's offline emulation timed out on Firefox local
+navigation. With HTTP requests blocked separately, the files loaded and exported.
+SafariDriver required the disabled **Allow remote automation** setting, so the
+WebKit check is the available engine test. Native Safari remains unverified.
+
+### File sizes and timings
+
+Times below are wall seconds for `generate_report` on disposable copies. The refresh
+reads the saved products, reuses the current measurements and renders default and
+applicable full-range PNGs. The plain build verifies signatures and links. These
+single-workstation timings include filesystem caching and concurrent tests. Sizes
+are sums of file lengths in MiB. The payload column counts stage data scripts
+separately from the one 4.63 MiB Plotly bundle per tree.
+
+| Reduction | QA before → after | Payloads | Refresh (s) | Plain (s) |
+| --- | ---: | ---: | ---: | ---: |
+| 260406 | 41.92 → 58.63 | 17.92 | 83.95 | 0.89 |
+| 260427 production | 90.49 → 119.01 | 28.78 | 103.79 | 2.00 |
+| 260427 reference | 56.96 → 85.28 | 28.78 | 123.23 | 1.63 |
+| 260428 | 40.59 → 57.38 | 16.39 | 78.67 | 0.96 |
+
+For 17 science groups and 15 standard groups the four trees hold 32 combined
+scripts, 17 corrected-order scripts and 13 distinct response scripts. Combined
+and corrected tables each take 0.82–1.33 MiB per group. A response including
+Vega takes 1.38–2.25 MiB. Across all groups the continuum descriptors take
+0.60 MiB and the exposure summaries take 0.11 MiB. Compare the decoded wavelengths,
+fluxes, uncertainties and masks to the FITS columns, including masked and nonfinite
+samples. The check covered 2,871,794 samples and 132 figure/PNG pairs. All 5,878
+relative references, including the payload dependencies and gallery links, resolved.
+The subsequent plain build produced byte-identical files.
+
+Measure the six figures in page order on a 1440 × 1060 offline Chrome viewport.
+**Load** is the median navigation time through the load event over four visits.
+Each **initialization / update** pair gives milliseconds from lazy script insertion
+until the viewer appeared, followed by the median of six range changes through
+the next animation frame. Initializations can overlap and include local bundle
+startup. They should not be summed. Timing excludes final GPU presentation.
+Heap is the largest sampled used JavaScript heap in MiB after updates in the
+first pass, excluding GPU allocations. Scroll back to the merged and telluric
+plots to check that the selected ranges survive WebGL release.
+
+| Science page | Load (ms) | Merge | Absolute | Continuum | Telluric | Combined | Exposures | Heap (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 260406 TOI-3884 J3 | 45 | 2234 / 11 | 2113 / 16.4 | 469 / 49.5 | 1425 / 54.7 | 303 / 13.4 | 107 / 37.4 | 76 |
+| 260427 production WASP-80 Kgas | 53 | 2261 / 14.6 | 2120 / 15.3 | 480 / 49.9 | 1173 / 34.1 | 310 / 14.5 | 113 / 38.2 | 91 |
+| 260427 reference WASP-80 Kgas | 40 | 2374 / 16.2 | 2211 / 16.6 | 468 / 51.2 | 1191 / 39 | 312 / 14.4 | 111 / 38.6 | 91 |
+| 260428 HAT-P-12 J3 | 35 | 2208 / 13.6 | 2132 / 16.6 | 514 / 50.5 | 1447 / 46.3 | 329 / 16.6 | 113 / 39 | 76 |
+
+The largest mixed SVG and WebGL plots update more slowly than the merge. Peak
+heap varies with garbage collection. Under concurrent test and refresh load,
+individual median update times reached 124 ms for the continuum and 99 ms
+for the telluric plot. Both the standard and science combination viewers use
+the same rendering path. Loading individual extractions would add a separate
+spectrum for each member and is deliberately left to the gallery.
+
+For a simple comparison of the two WASP-80 reductions, hide **Profiles** and
+set the residual axis to the same limits on both views (−10% to +18% in this
+exercise). The stack and band retain their original bin coverage. Return to
+the defaults to see outlying profiles beyond this interval.
