@@ -19,7 +19,9 @@ and never modifies raw FITS files. `--write-log` additionally creates the comple
 `<NIGHT>/<NIGHT>.obslog.csv`; any observatory `obslog.txt` remains untouched.
 
 1. `shuck setup NIGHT_DIRECTORY --write-log` (or use `NIGHT_DIRECTORY/raw`) generates the initial
-   `.shuck`, proposed override file, and optional observing log. Suggestions are not applied yet.
+   `.shuck`, a comment-only override template, and the optional observing log with classification
+   evidence. Setup uses each exposure's `DATATYPE` to distinguish science and standards.
+   See [role and identity decisions](CONTROL_FILE_SPEC.md#observing-role-and-object-identity).
 2. The user reviews and edits `<NIGHT>.overrides.toml`. Classification and file-level
    combination membership establish the final groups. Group assignments and file exceptions
    record the user's choice of calibrations, darks, and standards.
@@ -158,7 +160,8 @@ method and fallback count (`STDBG`, `STDBGF`).
 - do not run the optional residual `Find Shifts` step
 
 Setup proposes a telluric assignment when there is exactly one compatible same-mode standard
-group. Use persistent association overrides to select a standard when multiple groups qualify.
+group with a different target label. Use persistent association overrides when several groups
+qualify or the sole standard and science labels match after formatting normalization.
 See the [setup override specification](CONTROL_FILE_SPEC.md#setup-overrides-and-observing-log).
 
 ### Merge orders

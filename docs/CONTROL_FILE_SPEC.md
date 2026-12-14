@@ -38,12 +38,15 @@ no required control keys. [Night QA report](PIPELINE_SPEC.md#night-qa-report)
 
 ## Setup overrides and observing log
 
-On the first setup run, when `<NIGHT>.overrides.toml` is absent, setup writes the normally inferred
-`.shuck` plan and a commented TOML file containing any conservative object-name suggestions. The
-suggestions are not applied on that invocation. The user reviews, edits, or deletes the proposed
-rules and reruns setup; the existing override file is then read before the final classifications are
-built and is never modified by setup. A default-output rerun regenerates `<NIGHT>.shuck`; an
-existing explicitly selected `--output` still requires `--overwrite`.
+On the first run, setup writes the inferred `.shuck` plan and a comment-only
+`<NIGHT>.overrides.toml` template. Unresolved classifications get commented file entries
+with no proposed role. Rerunning setup with the untouched template preserves the draft.
+Review the plan, add any corrections to the TOML, then rerun setup. Setup never rewrites
+an existing TOML file. Check older unreviewed files for active suggestions from earlier
+versions, since setup honors them exactly like handwritten rules.
+
+A default-output rerun regenerates `<NIGHT>.shuck`. An existing explicitly selected
+`--output` still requires `--overwrite`.
 
 The default file is discovered at `<NIGHT>/<NIGHT>.overrides.toml`; `--overrides PATH` selects an
 explicit file. Object names, FITS basenames, and IDs match exactly, including case. Existing
@@ -103,27 +106,77 @@ superseded for all members, and unresolved automatic assignments in the generate
 notes. When automatic inference leaves a blank association, setup can still write a draft.
 Reduction preflight rejects unresolved required associations.
 
-Object-name heuristics only propose first-run corrections. An object beginning with `HD` suggests
-`standard`; another ordinary target object suggests `science`. Names explicitly containing
-standard/telluric labels are left for review rather than forced through the non-HD heuristic. A
-disagreement or mixed science/standard
-metadata produces an object-level review summary. These heuristics do not apply to flats, arcs,
-darks, or other calibration frames. For filenames following the iSHELL structured naming pattern,
-a filename/header object disagreement is reported, but the FITS `OBJECT` value is retained unless a
-file override explicitly changes it. `OBJECT` and `TCS_OBJ` are treated as aliases when they agree
-or only one is present for target exposures; conflicting values remain unresolved for review rather
-than being silently chosen. For `DATATYPE=calibration`, `OBJECT` identifies the calibration role and
-a different `TCS_OBJ` is normal iSHELL bookkeeping, not a review condition.
+### Observing role and object identity
+
+Setup assesses each iSHELL spectrograph exposure independently. It trims and case-folds
+`DATATYPE` and checks all nonblank occurrences in the primary header.
+
+| Evidence | Decision before observer overrides |
+| --- | --- |
+| Unsupported instrument, conflicting detector or lamp aliases, or disagreeing `DATATYPE` cards | Mark the classification unresolved and explain the conflict. |
+| `DATATYPE=calibration` | Apply the dark, flat and arc rules [below](#data-read--data-end). Ignore the telescope pointing for this decision. |
+| `DATATYPE=target` or `standard` with conflicting calibration evidence | Request review. Examples include a lit calibration lamp, `CALMIR=In`, `SLIT=Mirror`, `XDTILT=Darks` or an explicit calibration label such as `ThAr off`. |
+| `DATATYPE=target` | Science, including a star with an HD name. |
+| `DATATYPE=standard` | Telluric standard, including HIP190367. |
+| Missing, blank or unrecognized `DATATYPE` | Leave the role unresolved. No other independent role keyword was found in the three reviewed inventories. |
+
+An unresolved role appears as `ambiguous` in the observation log and `ignore` in the draft.
+Read the review notes before reduction. Use an exact file rule to recover such an exposure.
+A target-wide rule requires target or standard metadata without calibration evidence.
+A file rule can set both the name and role when both are missing. Existing calibration,
+mode, beam and association checks still apply. For example, one exposure of a star normally used
+as a standard can be designated as science.
+
+```toml
+[objects."HIP190367"]
+frametype = "standard"
+
+[files."example.a.fits"]
+frametype = "science"
+```
+
+The example assumes the file has the same object label. A file-level `object` edit changes
+the name used for rule matching, even when its `frametype` is omitted. Use the exact name
+shown by setup. A file-specific role wins over the object rule. A target B beam still
+becomes `ignore` after these decisions.
+
+**Identity.** Use `OBJECT` as the draft target name. If absent, blank or `no_name`, use a
+usable `TCS_OBJ` and flag the fallback. If neither is usable, retain any known role and leave
+the target and combination ID blank until corrected. A material discrepancy between the two
+names or between the header and a structured iSHELL filename gets a review note. The filename
+cannot replace the target or beam. Case, spaces, underscores and hyphens are ignored when
+comparing labels. Exact spelling still controls override lookup and group membership. Setup
+does not resolve catalog aliases, infer roles from words in a name or filename, or use
+brightness, spectral type, proximity or sequence to guess intent.
+
+**Mixed roles.** If one label appears in both roles, setup reports it and retains the
+per-exposure evidence. Verify whether this was intentional. If file rules leave both roles
+in the same automatic group, the standard keeps `OBJECT_MODE` and science gets
+`OBJECT_MODE_science`. A single same-mode standard with the same normalized label requires
+an explicit telluric assignment. File-level membership and association overrides remain
+available. If the recorded role was wrong throughout a visit, correct the affected files.
+Use an object rule only when its scope is appropriate.
+
+### Observation log
 
 With `--write-log`, setup writes `<NIGHT>/<NIGHT>.obslog.csv` with one row for every FITS file
-directly inside `raw/`. `filename` is the first column. Remaining columns are the deterministic
-first-seen union of all scalar cards in all HDU headers; absent cards become empty CSV fields.
+directly inside `raw/`. `filename` is the first column. The raw columns contain the deterministic
+first-seen union of scalar cards in all HDU headers. Absent cards become empty CSV fields.
 When present, `OBJECT`, `TCS_OBJ`, `DATATYPE`, `ITIME`, `XDTILT`, and `BEAM` follow `filename` in
 that order; all other columns retain their deterministic first-seen order.
 Primary-header keywords retain their simple names, while extension keywords use `HDU<N>.KEYWORD`
 to avoid collisions. Repeated cards receive deterministic `#<N>` suffixes. Blank, `COMMENT`,
 `HISTORY`, and `CONTINUE` cards are omitted. Rows use the setup observation order: `MJD_OBS` when
 all files provide it, otherwise natural filename order. Standard CSV quoting is used.
+
+Five derived columns follow the raw cards. `shuck_role` and `shuck_role_source` show the
+role before beam filtering and the decision source (header evidence, object override, file
+override or unresolved). `shuck_object` and `shuck_object_source` show the selected label
+and where it came from. `shuck_frametype` is the final data-table role. For example, a
+B-beam standard can have `shuck_role=standard` and `shuck_frametype=ignore`. The raw cards
+always retain their original values. Rerun with `--write-log` after editing overrides to
+refresh the derived columns. See the [three-night checks](VALIDATION_PLAN.md#setup-classification)
+for the observed reliability of these fields.
 
 ### Worked example
 
@@ -289,15 +342,15 @@ One row per relevant raw exposure. Required fields:
 their dedicated grouping tables; their data rows retain the raw-frame role rather than using
 `ignore`.
 
-Setup classifies `DATATYPE=calibration` before applying target rules: `OBJECT=QTH` is `flat`,
-`OBJECT=ThAr on` is `arc_on`, and `OBJECT=ThAr off` is `arc_off`. A dark is confidently
-recognized when `DATATYPE=calibration`, its filename contains `dark`, and normalized `SLIT=Mirror`;
-such frames are `dark`, and their normal `OBJECT=no_name` metadata does not create object-identity
-review notes. Likewise, recognized `flat`/`QTH` and `arc`/`ThAr on` or `arc`/`ThAr off` filename
-and `OBJECT` pairs are expected calibration metadata, not object-identity review conditions.
-Only target science/standard B-beam rows default to `ignore`. Thus a normal B-beam ThAr-off frame
-remains `arc_off`. `DATATYPE=target` versus `standard` remains reviewable target metadata and may
-be corrected through overrides; it does not supersede calibration classification.
+For `DATATYPE=calibration`, a filename containing `dark` with `SLIT=Mirror`, a `Darks`
+mode or `OBJECT=dark` identifies a dark. `OBJECT=QTH`, `ThAr on` and `ThAr off` identify
+`flat`, `arc_on` and `arc_off`, respectively. If these labels are absent, setup checks
+`ARG_LAMP` (alias `ARGLAMP`) for ThAr and `QTH_LAMP` or `IR_LAMP` for flats. Simultaneous
+arc and flat illumination cannot resolve the fallback. An arc or ThAr label in the name
+or filename with the ThAr lamp off identifies `arc_off`. A retained astronomical name can
+therefore coexist with a valid calibration role. Without sufficient evidence the exposure
+requires review. Normal filename/label pairs and stale calibration `TCS_OBJ` values do
+not trigger identity notes. The B-beam exclusion applies only to science and standards.
 
 `comb_id` identifies exposures that will be spectrally combined. Exposures in one combination group
 may reference different `dark` IDs when their exact detector/exposure configurations differ; there
