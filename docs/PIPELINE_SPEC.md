@@ -13,8 +13,8 @@
 ## Routine workflow
 
 The standard layout is `<NIGHT>/{raw,cal,proc,qa}` with a generated `<NIGHT>/<NIGHT>.shuck`
-reduction plan and persistent `<NIGHT>/<NIGHT>.overrides.toml` classification and association
-decisions. The `raw/` directory must exist. Setup creates the other three directories when needed
+reduction plan and persistent `<NIGHT>/<NIGHT>.overrides.toml` classification, association and
+background choices. The `raw/` directory must exist. Setup creates the other three directories when needed
 and never modifies raw FITS files. `--write-log` additionally creates the complete FITS-header inventory
 `<NIGHT>/<NIGHT>.obslog.csv`; any observatory `obslog.txt` remains untouched.
 
@@ -28,6 +28,8 @@ and never modifies raw FITS files. `--write-log` additionally creates the comple
    check associations and stellar parameters. Classification and file-level
    combination membership establish the final groups. Group assignments and file exceptions
    record the user's choice of calibrations, darks, and standards.
+   To persist a [background selection](CONTROL_FILE_SPEC.md#background-selection), set
+   `background_method` under `[extraction]` in the same TOML before regenerating the plan.
 3. `shuck setup NIGHT_DIRECTORY` automatically reads the reviewed overrides and regenerates the
    default `.shuck` plan and both summaries without changing the override file. Repeat
    `--write-log` to refresh CSV annotations. A report describes the setup draft at generation
@@ -118,6 +120,10 @@ B exposures are ignored in v0.1.
 - background start: 1.1 arcsec
 - background width: 2.0 arcsec
 - background polynomial degree: 0
+
+Setup records one requested method for the whole night in the plan and identifies
+its source in the summaries. Both science and standard A exposures use this setting.
+Only extraction determines the actual geometry and records per-exposure fallback.
 
 The default `background_method = spextool` uses the original fixed background windows and
 variance calculation. The optional `on_slit` method measures both edges on each dark-subtracted,

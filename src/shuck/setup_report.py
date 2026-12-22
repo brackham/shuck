@@ -27,7 +27,7 @@ def _overview(s):
     n = s["counts"]
     targets = _join(b["target"] for b in s["blocks"] if b["role"] == "science")
     stars = _join(b["target"] for b in s["blocks"] if b["role"] == "standard")
-    return [
+    lines = [
         f"{_count(n['blocks'], 'block')} · {_count(n['products'], 'science product')} ({targets})",
         f"{_count(n['standards'], 'standard group')} ({stars}) · "
         f"{_count(n['calibrations'], 'complete calibration set')} · "
@@ -39,6 +39,14 @@ def _overview(s):
         f"{_count(n['decisions'], 'decision')} to review ({n['blocking']} blocking) · "
         + _count(n["informational"], "informational summary", "informational summaries"),
     ]
+    if extraction := s.get("extraction"):
+        source = (
+            "observer override"
+            if extraction["background_method_source"] == "override"
+            else "default"
+        )
+        lines.append(f"Requested background: {extraction['background_method']} ({source})")
+    return lines
 
 
 def _decision(c):
