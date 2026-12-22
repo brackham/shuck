@@ -2,51 +2,14 @@
 
 import csv
 import json
-from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-from astropy.io import fits
 
 from shuck.cli import main
 from shuck.control import build_setup_control, parse_control_file, validate_control_file
 from shuck.setup_report import render_markdown, render_terminal
 from shuck.setup_summary import build_setup_summary
-
-
-@pytest.fixture
-def night(tmp_path):
-    root = tmp_path / "night"
-    raw = root / "raw"
-    raw.mkdir(parents=True)
-
-    def write(name, target="Planet", role="target", *, seconds=None, **cards):
-        if seconds is None:
-            seconds = len(list(raw.iterdir())) * 30
-        utc = datetime(2026, 1, 1, 23, 59, 30) + timedelta(seconds=seconds)
-        header = dict(
-            INSTRUME="iSHELL Spectrograph",
-            DATATYPE=role,
-            OBJECT=target,
-            MJD_OBS=61041 + seconds / 86400,
-            DATE_OBS=utc.date().isoformat(),
-            TIME_OBS=utc.time().isoformat(),
-            BEAM="A",
-            XDTILT="J3",
-            SLIT="0.75",
-            ITIME=10.0,
-            NDR=4,
-            CO_ADDS=2,
-            TCS_AM=1.1,
-            TCS_RA="01:23:45",
-            TCS_DEC="-05:16:20",
-        )
-        header.update(cards)
-        fits.PrimaryHDU(
-            header=fits.Header({k: v for k, v in header.items() if v is not None})
-        ).writeto(raw / name)
-
-    return root, write
 
 
 def _rules(root, text):
@@ -115,7 +78,10 @@ def test_blocks_follow_time_and_visits_not_reduction_membership(night):
     assert p["files"] == ["z.fits", "again.fits", "return.fits"]
     assert split["blocks"] == ["B01"] and split["comb_id"] == "split"
     assert _concerns(s, "mixed_roles")[0]["status"] == "review"
-    assert _concerns(s, "telluric")[-1]["candidates"] == ["Planet_Kgas"]
+    assert _concerns(s, "telluric")[-1]["candidates"] == []
+    assert (
+        s["products"][-1]["matching"]["ineligible"]["Planet_Kgas"] == "standard mixed slit widths"
+    )
     assert "2026-01-01 23:59:30–2026-01-02 00:01:00" in render_markdown(s)
 
 
@@ -289,7 +255,7 @@ telluric_group="Star_J3"
 def test_cli_consistency_preservation_and_reruns(night, capsys):
     root, write = night
     write("planet.fits")
-    write("star.fits", "Star", "standard")
+    write("star.fits", "Star", "standard", TCS_RA="01:30:00")
     write("icm.project.260101.arc.00062.b.fits", "Star", "calibration", ARG_LAMP="Off", BEAM="B")
     (root / "proc").mkdir()
     product = root / "proc" / "saved.fits"
@@ -301,7 +267,7 @@ def test_cli_consistency_preservation_and_reruns(night, capsys):
     plan = root / "night.shuck"
     log = root / "night.obslog.csv"
     s = json.loads(js.read_text())
-    assert s["schema_version"] == 1
+    assert s["schema_version"] == 2
     assert render_terminal(s) in capsys.readouterr().out
     assert md.read_text() == render_markdown(s)
     assert "arc_off" in md.read_text() and "OBJECT='Star'" in md.read_text()

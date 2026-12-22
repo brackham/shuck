@@ -6,7 +6,7 @@ import re
 import shlex
 
 from shuck.qa_metadata import fmt
-from shuck.setup_summary import VISIT_GAP_SECONDS
+from shuck.setup_visits import VISIT_GAP_SECONDS
 
 DASH = "—"
 
@@ -50,13 +50,7 @@ def render_terminal(s: dict) -> str:
     lines = [f"Setup {s['night']}", *_overview(s)]
     decisions = [c for c in s["concerns"] if c["status"] != "info"]
     for c in decisions[:5]:
-        if c["category"] == "telluric" and len(c["candidates"]) > 1:
-            detail = (
-                f"{c['scope']} ({_count(c['count'], 'file')}) — choose telluric_group "
-                f"from {_join(c['candidates'])}"
-            )
-        else:
-            detail = _decision(c)
+        detail = _decision(c)
         lines.append(f"  {c['status'].upper()}  {detail}")
     if len(decisions) > 5:
         lines.append(f"  + {len(decisions) - 5} more in {s['files']['markdown']}")
@@ -72,7 +66,12 @@ def control_notes(s: dict) -> list[str]:
     for c in s["concerns"]:
         if c["category"] == "b_beam":
             continue
-        notes.append(f"[{c['status']}] {c['id']} {_decision(c)}")
+        choices = (
+            f" Candidates — {_join(c['candidates'])}."
+            if c["category"] == "telluric" and c["candidates"]
+            else ""
+        )
+        notes.append(f"[{c['status']}] {c['id']} {_decision(c)}{choices}")
     if count := s["counts"]["b_beam"]:
         notes.append(f"[info] {_count(count, 'B-beam target/standard exposure')} ignored.")
     return [line.replace("\n", " ").replace("\r", " ") for line in notes]
@@ -232,8 +231,8 @@ def render_markdown(s: dict) -> str:
         )
         lines.extend(
             [
-                "Blocking conditions stop `shuckit`. Review items are advisory. Candidate "
-                "standards are unranked. Check roles before setting associations.",
+                "Blocking conditions stop `shuckit`. Review items are advisory. "
+                "Check roles before setting associations.",
                 "",
             ]
         )
@@ -243,6 +242,7 @@ def render_markdown(s: dict) -> str:
     date = next(iter(dates)) if len(dates) == 1 else ""
     _visits(lines, s, date)
     _groups(lines, s, decisions)
+    _matching(lines, s)
     _inputs(lines, s, date)
     _diagnostics(lines, s, decisions)
     _next_steps(lines, s)
@@ -256,7 +256,7 @@ def _visits(lines, s, date):
         lines.extend(
             [
                 "Visits use available UTC timestamps. Setup used filename order for "
-                "associations because MJD_OBS was incomplete.",
+                "calibration assignments because MJD_OBS was incomplete.",
                 "",
             ]
         )
@@ -514,3 +514,136 @@ def _next_steps(lines, s):
             "",
         ]
     )
+
+
+def _signed(value, digits):
+    return f"{value:+.{digits}f}" if value is not None else DASH
+
+
+def _candidate_row(c, decision):
+    key = c["comb_id"]
+    labels = []
+    if key == decision["selected"]:
+        labels.append(decision["status"].capitalize())
+    if key == decision["recommendation"] and decision["status"] != "automatic":
+        labels.append("Recommended")
+    if c["rank"] == 1 and not decision["recommendation"]:
+        labels.append("Tied")
+    if not labels:
+        labels.append("Alternative" if c["rank"] else "Unranked")
+    return (
+        key,
+        _signed(c["delta_airmass"], 3),
+        _signed(c["delta_min"], 1),
+        fmt(c["separation_deg"]),
+        fmt(c["distance"]["score"], 2),
+        c["rank"],
+        _join(labels + c["issues"] + (c["warnings"] if key == decision["selected"] else [])),
+    )
+
+
+def _matching(lines, s):
+    if not s["products"]:
+        return
+    policy = s["matching_policy"]
+    lines.extend(
+        [
+            "## Telluric matching",
+            "",
+            "Active A frames, standard minus science. Negative time means an earlier mean start. "
+            "Lower scores favor closer airmass and time, with less weight on sky distance. "
+            f"Each visit pair must be within {policy['airmass']:g} airmass, "
+            f"{policy['minutes']:g} min and {policy['degrees']:g}° for automatic use. "
+            f"With alternatives, the lead must reach {policy['min_lead']:g} and the winner must "
+            "survive weight and visit checks. Check stellar parameters above. "
+            "Scores cannot predict S/N.",
+            "",
+        ]
+    )
+    for product in s["products"]:
+        m = product["matching"]
+        lines.extend([f"### `{product['comb_id']}` · {m['status']}", ""])
+        shown = [c for i, c in enumerate(m["candidates"]) if i < 5 or c["comb_id"] == m["selected"]]
+        if not shown:
+            lines.extend(["No compatible active standard.", ""])
+        else:
+            _table(
+                lines,
+                [
+                    "Candidate",
+                    "Δ airmass",
+                    "Δ min",
+                    "Sky (°)",
+                    "Score",
+                    "Rank",
+                    "Decision / cautions",
+                ],
+                (_candidate_row(c, m) for c in shown),
+            )
+        if len(shown) < len(m["candidates"]):
+            lines.extend([f"See JSON for {len(m['candidates']) - len(shown)} more candidates.", ""])
+        if rejected := [
+            f"{key} ({why})" for key, why in m["ineligible"].items() if "mode" not in why
+        ]:
+            lines.extend(["Incompatible — " + _join(rejected) + ".", ""])
+        top = m["recommendation"]
+        if top:
+            advantages = []
+            if len(shown) > 1 and shown[1]["rank"]:
+                a, b = (c["distance"] for c in shown[:2])
+                advantages = [
+                    label
+                    for k, label in (
+                        ("airmass", "airmass"),
+                        ("minutes", "time"),
+                        ("degrees", "sky position"),
+                    )
+                    if a[k] < b[k]
+                ]
+            if advantages:
+                axes = (
+                    " and ".join([", ".join(advantages[:-1]), advantages[-1]])
+                    if len(advantages) > 1
+                    else advantages[0]
+                )
+                basis = f"closer in {axes} than the runner-up"
+            else:
+                basis = "the only ranked candidate"
+            lines.extend([f"`{top}` is {basis}.", ""])
+        if m["status"] == "explicit":
+            if top and top != m["selected"]:
+                lines.extend(
+                    [f"Observer selected `{m['selected']}` over `{top}`. The override stands.", ""]
+                )
+        elif m["review_reasons"] and shown:
+            lines.extend(["Review — " + _join(m["review_reasons"]) + ".", ""])
+        if len(m["visit_preferences"]) > 1:
+            lines.extend(
+                [
+                    "Visit preferences — "
+                    + _join(
+                        f"{b} → {v['preferred'] or 'unclear'}"
+                        for b, v in m["visit_preferences"].items()
+                    )
+                    + ".",
+                    "",
+                ]
+            )
+            if m["visit_conflict"] and m["status"] == "explicit":
+                lines.extend(
+                    ["Visits favor different standards. Consider separate combination groups.", ""]
+                )
+        for c in shown:
+            if len(c["visit_pairs"]) > 1 and (c["rank"] == 1 or c["comb_id"] == m["selected"]):
+                lines.extend(
+                    [
+                        f"`{c['comb_id']}` visit pairs (Δ airmass, Δ min) — "
+                        + _join(
+                            f"{p['science_block']}/{p['standard_block']} "
+                            f"({_signed(p['delta_airmass'], 3)}, {_signed(p['delta_min'], 1)})"
+                            for p in c["visit_pairs"]
+                        )
+                        + ".",
+                        "",
+                    ]
+                )

@@ -127,17 +127,27 @@ def _raw_directory(tmp_path: Path) -> Path:
             itime=20.0,
             ndr=8,
         )
-    _write_frame(raw, "science_a.fits", object_name="Planet", datatype="target")
+    pointing = {"TCS_RA": "01:00:00", "TCS_DEC": "+10:00:00", "TCS_AM": 1.1}
+    _write_frame(
+        raw, "science_a.fits", object_name="Planet", datatype="target", extra_header=pointing
+    )
     _write_frame(
         raw,
         "science_long_a.fits",
+        extra_header=pointing,
         object_name="Planet",
         datatype="target",
         itime=20.0,
         ndr=8,
     )
     _write_frame(raw, "science_b.fits", object_name="Planet", datatype="target", beam="B")
-    _write_frame(raw, "standard_a.fits", object_name="Std Star", datatype="standard")
+    _write_frame(
+        raw,
+        "standard_a.fits",
+        object_name="Std Star",
+        datatype="standard",
+        extra_header={**pointing, "TCS_RA": "01:10:00"},
+    )
     _write_frame(raw, "standard_b.fits", object_name="Std Star", datatype="standard", beam="B")
     _write_frame(
         raw,
@@ -1198,7 +1208,7 @@ def test_setup_association_example_validates_and_regenerates_deterministically(
     assert rows["science_a.fits"].dark == "D01"
     assert rows["science_long_a.fits"].dark == "D02"
     assert rows["science_a.fits"].telluric_group is None
-    assert "found 2 standard groups for J3 (HD_100_J3, Old_Pointing_J3)" in output.read_text()
+    assert "Candidates — HD_100_J3, Old_Pointing_J3." in output.read_text()
 
     example = Path(__file__).parents[2] / "examples" / "association-overrides.toml"
     overrides = _write_overrides(night, example.read_text(encoding="utf-8"))

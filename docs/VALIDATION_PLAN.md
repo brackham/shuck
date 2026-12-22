@@ -180,6 +180,109 @@ is measured. Consult the CSV for individual pointing changes (e.g. around K2-3 f
 00014), the observing notes and saved QA for quality cuts, and the TOML comments for
 stellar assumptions.
 
+## Telluric matching in setup
+
+The [matching policy](CONTROL_FILE_SPEC.md#telluric-matching) supersedes the assignment
+behavior in the historical classification and summary replays above. The comparison
+uses merged PR #20 (`833e746`) as the baseline. Run only setup and saved-product tests
+against these private data. Set `SHUCK_REFERENCE_DATA` to the reviewed 260406 night
+with the two other nights alongside it and `SHUCK_QA_VALIDATION_NIGHT` to 260427.
+
+```bash
+pytest -m regression tests/regression/test_setup_reference.py tests/regression/test_saved_qa_reference.py
+```
+
+For each version use a fresh temporary night, symlink individual raw FITS files, copy
+the night TOML for reviewed cases and omit it for drafts. Run setup with `--write-log`.
+The table gives group decisions and median seconds for three alternating pairs, including
+setup output writes and excluding interpreter startup, fixture creation and validation.
+Explicit assignments are counted separately from inference. Pairs count compatible
+science–standard combinations, including one same-label identity check on 260406.
+
+| Night | Rules | Science | Pairs | Automatic before → after | Blank before → after | Explicit kept | Recommendations agreeing | All open decisions before → after | Seconds before → after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 260406 | Draft | 5 | 5 | 4 → 1 | 1 → 4 | 0 | 4/4 | 3 → 6 | 1.438 → 1.531 |
+| 260406 | Reviewed | 4 | 4 | 4 → 2 | 0 → 2 | 0 | 4/4 | 1 → 3 | 1.448 → 1.521 |
+| 260427 | Draft | 5 | 13 | 0 → 2 | 5 → 3 | 0 | 5/5 | 8 → 6 | 1.783 → 1.875 |
+| 260427 | Reviewed | 5 | 13 | 0 → 0 | 0 → 0 | 5 | 5/5 | 0 → 0 | 1.780 → 1.873 |
+| 260428 | Draft | 3 | 5 | 1 → 1 | 2 → 2 | 0 | 3/3 | 4 → 4 | 1.172 → 1.230 |
+| 260428 | Reviewed | 3 | 5 | 0 → 0 | 0 → 0 | 3 | 3/3 | 0 → 0 | 1.197 → 1.227 |
+
+With reviewed membership, before applying explicit telluric choices, setup resolves
+three of seven multiple-candidate groups, up from zero. It now withholds three of five
+sole matches. Both policies therefore resolve five of twelve, with different risks.
+Across fresh drafts, open association decisions rise from eight to nine, including
+the spurious mixed-role science group. Fix roles before acting on those counts.
+There were no conflicting visit winners or disagreements with reviewed IDs. Manual
+choices alone cannot establish the quality of the corrected spectra.
+
+- **260406.** The draft withholds the same-label pairing. The existing rules restore
+  eight HD_106965 standards and exclude 00030. The two standards then serve two
+  science groups each. TOI3884 Kgas and WASP107 J3 pass. TOI3884 J3 and WASP107 Kgas
+  now require confirmation at 152 and 157 minutes. Neither had an explicit rule.
+  Adding those two associations in the temporary TOML reproduces the reviewed plan.
+  HD_106965 still lacks B, V and RV, one decision across both modes.
+- **260427.** HD_106965 wins both K2 Kgas comparisons. Their airmass offsets after
+  cuts are −0.035 and −0.018, at 52 and 40 minutes. The K2_198 J3 and both WASP-80
+  choices require review. The two HIP190367 J3 visits contribute nine and two
+  exposures. The closer WASP-80 comparison (29 min, +0.137) misses the earlier
+  contribution (63 min, +0.227). The combined values are 57 min and +0.211.
+  Production and archived replays reproduce all associations, excluding and retaining
+  K2-3 file 00014 respectively. The draft has three stellar decisions, one required
+  and two conditional.
+- **260428.** The policy and scoring implementation were fixed on 260406 and 260427
+  before this replay. Previously recorded associations and QA were known. No
+  thresholds or weights changed after evaluation. HAT-P-12 increases from 1.533 to
+  1.779 in J3 and 1.877 to 2.225 in Kgas. HD129653 wins J3 (+0.338, 85 min) and is
+  the only Kgas candidate (−0.211, 25 min). Both require review. HIP190367 wins
+  WASP-80 J3 automatically (+0.084, 17 min, 10°). This exchanges a poor sole
+  assignment for a better supported multiple-candidate one. Two stellar decisions
+  remain in the draft. Reviewed values for HIP190367 include a provisional zero RV
+  on both nights.
+
+The six replays preserved calibration, dark, standard and membership tables and
+byte-identical CSVs relative to the baseline. Rerunning setup with the generated
+template or copied rules reproduced both summaries and the plan byte for byte.
+The two production plans still select `on_slit` separately. Sizes and modification
+times of 2,326 source and product files were unchanged. No reduction ran.
+
+### Alternative policies and sensitivity
+
+Airmass-first would prefer HIP190367 for both K2 Kgas groups despite 210 and 118
+minutes and sky distances over 100°. It also prefers HD_106965 for WASP-80 Kgas
+despite a 285-minute gap. Time alone happens to recover all twelve reviewed IDs,
+including poor matches. Requiring superiority on all three metrics distinguishes
+only four of seven multi-candidate cases. Hard windows alone give no ordering when
+all candidates are poor. The adopted distance retains the ordering, with separate
+absolute and relative checks for automatic use.
+
+Vary one setting at a time, recomputing scores, eligibility for inference and visit
+preferences. Halve or double each weight, omit the angular term, vary the airmass scale
+to 0.05, 0.075 and 0.125, time to 45, 75 and 90 min, angle to 20° and 45°, lead to
+0.125 and 0.5 and the trade-off fraction to 0.25 and 0.75. Scale changes also change
+the matching windows. All 19 variants preserve all twelve recommendations. Halving
+the airmass weight or doubling time weight swaps the two WASP-80 Kgas alternatives.
+With reviewed membership, 45 min withholds TOI3884 Kgas, WASP107 J3 and K2-3 Kgas.
+An airmass limit of 0.075 withholds WASP-80 J3 on 260428, and 0.05 also withholds
+WASP107 J3. These close-to-limit matches merit inspection in variable conditions.
+The uncorrected 260406 draft would also admit TOI3884 Kgas at 75 or 90 min.
+Synthetic ties, weight reversals, incomplete metadata and opposing visit winners
+exercise vetoes absent from these reviewed groups.
+
+Integration weighting moves the reviewed K2-3 mean airmass from 1.467 to 1.497
+and its mean start by 5.25 min. It does not measure throughput. For 16 matching
+saved memberships, maximum absolute differences from QA were 2.23 × 10⁻¹⁶ or less
+in signed airmass, 3.30 × 10⁻⁷ min in absolute time and 1.07 × 10⁻¹⁴ degrees in
+sky distance. TOI3884 J3 on 260406 uses nine planned exposures (−0.489, 152 min).
+The saved product uses only the late three (−0.2305, 116 min).
+
+K2-198 J3 illustrates the main limitation. HD_121968 is closer in all three quantities
+than HIP190367. The saved production standard and corrected S/N are 9.46 and 9.13.
+The alternative standard has S/N 108.65 but a −0.460 airmass offset, 107-minute gap
+and 100.7° separation. No alternate correction was computed. HIP190367 itself has
+S/N 18.50 in the independent 260428 J3 product. See [scientific QA](#scientific-qa-validation)
+for the estimators. Neither these measurements nor stellar parameters enter ranking.
+
 ## Comparison sequence
 
 1. Raw MEF reading and detector-corrected image/variance/mask.
