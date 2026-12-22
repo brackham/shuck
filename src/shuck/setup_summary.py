@@ -490,6 +490,12 @@ def build_setup_summary(result: SetupResult) -> dict:
         matching_policy=result.matching.policy.describe(),
         night=night,
         files=files,
+        extraction=dict(
+            background_method=result.control.extraction.background_method,
+            background_method_source="override"
+            if result.background_method_overridden
+            else "default",
+        ),
         counts=counts,
         order=order,
         sequence=sequence,

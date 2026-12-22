@@ -9,8 +9,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from shuck.control import (
+    SUPPORTED_BACKGROUND_METHODS,
     ControlFile,
     ControlFileError,
+    SetupResult,
     build_setup_control,
     parse_control_file,
     validate_control_file,
@@ -166,6 +168,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 2
 
 
+def _warn_background_reset(result: SetupResult) -> None:
+    """Consult the previous plan only to warn before an implicit reset."""
+    if result.background_method_overridden or not result.output_path.is_file():
+        return
+    try:
+        previous = parse_control_file(result.output_path).extraction.background_method
+    except (ControlFileError, UnicodeDecodeError):
+        return  # An incomplete or unreadable draft cannot establish the previous method.
+    method = result.control.extraction.background_method
+    if previous in SUPPORTED_BACKGROUND_METHODS and previous != method:
+        print(
+            f"shuck: warning: replacing {previous} in {result.output_path} with the "
+            f'default {method}. To keep {previous}, set background_method = "{previous}" '
+            f"under [extraction] in {result.overrides_path} and rerun setup.",
+            file=sys.stderr,
+        )
+
+
 def _setup(args: argparse.Namespace) -> None:
     result = build_setup_control(
         args.directory,
@@ -173,12 +193,6 @@ def _setup(args: argparse.Namespace) -> None:
         overrides_path=args.overrides,
     )
     output_path = result.output_path
-    if (
-        output_path.exists()
-        and result.overrides_path.exists()
-        and output_path.samefile(result.overrides_path)
-    ):
-        raise ControlFileError("Setup output and override file must be distinct")
     reviewed_default_rerun = args.output is None and result.proposed_overrides is None
     if output_path.exists() and not args.overwrite and not reviewed_default_rerun:
         raise ControlFileError(f"output file already exists: {output_path}")
@@ -201,6 +215,7 @@ def _setup(args: argparse.Namespace) -> None:
         summary["catalog"] = resolve_standards(result, summary, refresh=args.refresh_standards)
     markdown = render_markdown(summary)
     structured = json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False)
+    _warn_background_reset(result)
     write_control_file(
         result.control,
         output_path,

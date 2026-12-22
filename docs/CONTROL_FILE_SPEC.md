@@ -30,7 +30,7 @@ its input and, unless `--output` is supplied, writes `<NIGHT>/<NIGHT>.shuck`. It
 other subdirectories recursively.
 
 Raw FITS files are immutable inputs. The `.shuck` file is a generated reduction plan,
-`<NIGHT>.overrides.toml` stores persistent classification and association decisions, and the
+`<NIGHT>.overrides.toml` stores persistent classification, association and background choices, and the
 optional `<NIGHT>.obslog.csv` is derived header metadata. An observatory-provided `obslog.txt` is
 left untouched and is not an authoritative setup input in format version 1.
 
@@ -336,12 +336,17 @@ retain both endpoints. IDs for visits and concerns are local to a particular dra
 | Fields | Meaning |
 | --- | --- |
 | `night`, `files`, `order`, `counts` | Night label, paths relative to the night (including the optional log location), ordering source and shared totals |
+| `extraction` | Requested `background_method` (`spextool` or `on_slit`) and `background_method_source` (`default` or `override`) for science and standards |
 | `matching_policy` | Score version, scales, weights, units, signs and review limits |
 | `sequence`, `blocks` | Interleaved visit references and calibration/dark runs, plus visit evidence, boundary, member files, configurations, timing and assignments |
 | `products`, `standards` | Active combination groups, contributing blocks, per-field assignments with counts and sources, compatible candidates for science, adopted and missing parameters and reverse associations for standards |
 | `calibrations`, `darks` | Members, usage and dependent groups. Incomplete calibration sequences have no assigned ID |
 | `exposures` | Map keyed by filename with the five CSV annotations, header intent and selected metadata, block, exclusion reason, plan fields, sources and applied rule keys |
 | `concerns`, `review_notes` | Category, status, scope, affected files, candidates, rule and zero-based `note_indices` into the original messages. Additional plan checks can have no original note |
+
+`extraction` is an additive field in version 2. Older summaries can lack it. An
+explicit `"spextool"` has source `override`. The request adds no review decision
+and contains no measured slit geometry or fallback information.
 
 An approved identity adds `catalog_id` to the corresponding standard groups.
 The opt-in `catalog` object adds table references, frames, units, limits and one
@@ -392,6 +397,7 @@ object and file classification rules keep their syntax.
 
 | Table | Key | Fields |
 | --- | --- | --- |
+| `[extraction]` | Entire night | Optional [`background_method`](#background-selection) only. Omit the table or key for the default. |
 | `[objects."name"]` | Resolved object name | `frametype` is required and can be `science`, `standard`, or `ignore`. A standard rule also accepts numeric `bmag`, `vmag`, `rv_kms` and an optional nonblank `catalog_id` string recording the reviewed cross-identification. |
 | `[files."name.fits"]` | FITS basename in `raw/` | `object`, `frametype`, `comb_id`, `calib`, `dark`, `telluric_group`. Specify at least one field. A file rule may use any supported raw-exposure role. |
 | `[associations."group"]` | Final `comb_id` of an active science or standard group | One or more of `calib`, `dark`, and `telluric_group`. |
@@ -589,12 +595,34 @@ the night directory, setup writes paths relative to that control-file location.
 
 ## Background selection
 
-The optional `[extraction] background_method` takes `spextool` (default, including older files)
-or `on_slit`. Setup writes the reference default. To request detector-measured background
-selection for all science and standard extractions in a plan, set `background_method = on_slit`
-in its existing extraction section. The source aperture, trace and nominal sideband parameters
-retain their usual units. See [the pipeline specification](PIPELINE_SPEC.md#point-source-extraction)
-for sample selection, fallback warnings, and FITS diagnostics. Reuse checks the requested method.
+Set one method for all science and standard extractions in `<NIGHT>.overrides.toml`
+or the file chosen with `--overrides`. The two exact string values are `"spextool"`
+(fixed reference windows, the default) and `"on_slit"` (measure the illuminated slit).
+
+```toml
+[extraction]
+background_method = "on_slit"
+```
+
+An empty table or absent key selects the implicit default. An invalid value, a
+non-table section or any other extraction key stops setup before it writes the
+plan, summaries or observing log. The terminal and Markdown show the requested
+method with `(default)` or `(observer override)`, including an explicit `"spextool"`.
+
+**Migrating a plan.** Before regenerating an existing `on_slit` plan, add the lines
+above to the selected TOML, rerun setup and check the summary. If an allowed
+overwrite would reset a parseable `on_slit` plan to the implicit default, setup
+warns on stderr and continues. Add the setting and rerun setup to restore it.
+This check concerns only the selected output. Explicit choices suppress the
+warning. A missing or incomplete previous plan supplies no settings. Existing
+overwrite requirements still apply, including `--overwrite` for an existing `-o` path.
+
+Setup always writes the unquoted effective value in the plan's `[extraction]`
+section, for example `background_method = on_slit`. Manually written format-1 plans
+use the same syntax. An omitted method in a plan still means `spextool`. Reduction
+reads only the plan. Reuse checks the requested method. See the
+[extraction diagnostics](PIPELINE_SPEC.md#point-source-extraction) for actual
+measured geometry and reference-window fallback.
 
 ## Reduction defaults
 

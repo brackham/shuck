@@ -138,6 +138,27 @@ def test_alias_review_approval_and_offline_regeneration(night, service, capsys, 
     assert ov.read_text() == review["suggestion"]
 
 
+def test_background_selection_preserves_catalog_review(night, service):
+    root, write = night
+    _star(write)
+    rules = root / "night.overrides.toml"
+    approved = '[objects."HD_111"]\nframetype="standard"\ncatalog_id="HD 111"\nbmag=8.0\n'
+    rules.write_text(approved)
+    # Warm the mock cache so both reports have identical query provenance.
+    assert _run(root)["queries"][0]["status"] == "live"
+    review = _run(root)
+    assert review["queries"][0]["status"] == "cached"
+    selected = approved + '\n[extraction]\nbackground_method = "on_slit"\n'
+    rules.write_text(selected)
+    assert _run(root) == review
+    assert review["identity"] == "consistent" and review["adopted"]["bmag"] == 8.0
+    assert rules.read_text() == selected
+    assert parse_control_file(root / "night.shuck").extraction.background_method == "on_slit"
+    summary = json.loads((root / "night.setup.json").read_text())
+    assert summary["standards"][0]["catalog_id"] == "HD 111"
+    assert summary["extraction"]["background_method_source"] == "override"
+
+
 def test_typo_stays_positional_until_explicitly_approved(night, service):
     root, write = night
     rows, calls = service

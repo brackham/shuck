@@ -102,9 +102,10 @@ All reviewed data rows, standard tables, calibration and dark groups, combinatio
 and associations matched. The three inventories contain 42, 75 and 24 ignored target B
 beams, 3, 2 and 2 complete calibration sets and 12, 9 and 12 dark groups, respectively.
 The isolated flat 00105 on 260406 remains outside a complete set. The 260427 archive
-retains 00014 and also matches when replayed with its own rules. Setup writes the default
-`spextool` background for every night. The production 260427 and 260428 plans separately
-selected `on_slit`. This is the only settings difference.
+retains 00014 and also matches when replayed with its own rules. In this historical
+comparison setup wrote `spextool` for every night. The production 260427 and 260428
+plans separately selected `on_slit`. The [persistence replay](#persistent-background-selection)
+below includes that choice.
 
 ## Setup summaries
 
@@ -356,6 +357,34 @@ The data do not establish a false-match rate in crowded fields.
 The largest difference between ASCC and saved-product photometry was 0.015 mag.
 This comparison tests bookkeeping and identity evidence. It cannot certify
 any of the standards for A0 V correction.
+
+## Persistent background selection
+
+Run the [private setup and saved-product tests](#telluric-matching-in-setup) with
+the pre-migration reviewed TOML files. Copy each plan and TOML into a temporary
+night with links to the raw FITS inputs. Run setup with `--write-log`. The two
+production copies should warn before reverting to `spextool`. Add
+[`background_method = "on_slit"`](CONTROL_FILE_SPEC.md#background-selection)
+under `[extraction]` in those two TOML copies. Leave the reference method implicit
+on 260406. Rerun setup from both the night and its `raw/` directory.
+
+| Night | Files | Active science / standard | Calibration sets / dark groups | Setup before → after | Saved plan |
+| --- | ---: | ---: | ---: | --- | --- |
+| 260406 | 220 | 26 / 14 | 3 / 12 | spextool → spextool | spextool |
+| 260427 | 255 | 46 / 29 | 2 / 9 | spextool → on_slit | on_slit |
+| 260428 | 182 | 13 / 11 | 2 / 12 | spextool → on_slit | on_slit |
+
+The regenerated production plans matched every parsed setting and table, including
+memberships, exclusions and standard assignments. On 260406 the same nine
+TOI3884 J3 and three WASP107 Kgas rows still need confirmation. Adding those two
+historical associations in the temporary TOML reproduced the entire archived plan,
+including the three missing HD_106965 stellar values.
+
+Against `ba02ade` with reviewed rules, the CSV and all pre-existing JSON fields
+were unchanged for all 657 files. Only the requested method changed in the two
+production control files. With the same TOML, repeated setup produced byte-identical
+plans, Markdown, JSON and CSV and preserved the input TOML bytes. This checks
+configuration and dispatch. It does not remeasure the slit or compare new spectra.
 
 ## Comparison sequence
 

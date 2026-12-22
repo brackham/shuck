@@ -51,7 +51,7 @@ role defaults to `ignore` and can pass preflight. Check these files even if the 
 reports zero blocking decisions. Then compare the observing sequence with the proposed
 products. Several visits can feed one product. The plan uses only active A exposures.
 
-For example, the reviewed April 27 night gives this terminal overview.
+For example, the reviewed April 27 night with `on_slit` in the override file gives this overview.
 
 ```text
 Setup 260427
@@ -59,6 +59,7 @@ Setup 260427
 5 standard groups (HD_106965, HD_121968, HIP190367) · 2 complete calibration sets · 9 dark groups
 255 files · 75 active target/standard A · 76 ignored (75 routine B, 1 explicit, 0 unresolved roles, 0 invalid beams)
 0 decisions to review (0 blocking) · 22 informational summaries
+Requested background: on_slit (observer override)
 ```
 
 The Markdown report shows how the observer's cut of K2-3 file 00014 affects the first visit.
@@ -96,6 +97,34 @@ shuck combine night.shuck
 shuck telluric night.shuck
 shuck merge night.shuck
 ```
+
+### Keep a background method across setup runs
+
+For a new night, run `shuck setup night --write-log`. Review `night/night.setup.md`
+and save your decisions in `night/night.overrides.toml`. To request detector-measured
+background windows for all science and standard exposures, uncomment these two lines
+in the template or add them to your existing TOML.
+
+```toml
+[extraction]
+background_method = "on_slit"
+```
+
+Regenerate the plan and check for `Requested background: on_slit (observer override)`
+in the summary. Resolve any outstanding decisions before reduction.
+
+```bash
+shuck setup night
+shuckit night/night.shuck
+```
+
+**Migrating an existing night?** If only the `.shuck` file selects `on_slit`, add the
+TOML setting **before** rerunning setup. Without it, setup warns and replaces the
+selection with the fixed-window default, `spextool`. To choose that method explicitly,
+use `background_method = "spextool"`. Setup leaves existing TOML files unchanged.
+
+Check extraction QA for the measured slit edges and any exposures that fell back
+to reference windows. [Background selection](docs/CONTROL_FILE_SPEC.md#background-selection)
 
 ### Look up telluric standards
 
@@ -312,10 +341,8 @@ Version 0.1 supports iSHELL J3 and Kgas point-source observations reduced as A-S
 positive aperture, optimal extraction, ThAr wavelength calibration and rectification, spectral
 combination, A0V/Vega telluric correction using the iSHELL instrument profile, and order merging.
 
-For a displaced illuminated slit, set `background_method = on_slit` in the control file's
-`[extraction]` section to measure background regions from the detector. The default is
-`spextool`. Inspect the extraction QA and the number of fallback exposures in the combined and
-merged FITS headers when using the optional method.
+The [night-level background choice](#keep-a-background-method-across-setup-runs) defaults to
+`spextool`. With `on_slit`, inspect the fallback counts in combined and merged FITS headers.
 [Background selection and failure handling](docs/PIPELINE_SPEC.md#point-source-extraction)
 
 Deliberate exclusions include other iSHELL modes, A-B and extended-source extraction, multiple

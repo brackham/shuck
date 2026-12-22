@@ -1,5 +1,6 @@
 """Replay the private observing inventories without running a numerical stage."""
 
+import json
 import os
 import tomllib
 from collections import Counter
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from shuck.cli import main
 from shuck.control import FrameType, RawFrameKind, build_setup_control, parse_control_file
 from shuck.io import FITS_SUFFIXES
 from shuck.setup_report import render_markdown
@@ -23,7 +25,7 @@ from shuck.setup_summary import build_setup_summary
         ("260428", 13, 11, 24, None),
     ],
 )
-def test_setup_inventory(tmp_path, night, science, standards, sky, exclusion):
+def test_setup_inventory(tmp_path, capsys, night, science, standards, sky, exclusion):
     location = os.environ.get("SHUCK_REFERENCE_DATA")
     if not location:
         pytest.skip("set SHUCK_REFERENCE_DATA to the reviewed 260406 observing directory")
@@ -33,15 +35,18 @@ def test_setup_inventory(tmp_path, night, science, standards, sky, exclusion):
     rules = source / f"{night}.overrides.toml"
     if not (plan.is_file() and rules.is_file() and (source / "raw").is_dir()):
         pytest.skip(f"requires the private {night} raw inventory and reviewed setup files")
-    reviewed = parse_control_file(plan)
     scratch = tmp_path / night
     raw = scratch / "raw"
     raw.mkdir(parents=True)
+    output = scratch / plan.name
+    output.write_bytes(plan.read_bytes())
+    reviewed = parse_control_file(output)
     for path in (source / "raw").iterdir():
         if path.is_file() and path.suffix.casefold() in FITS_SUFFIXES:
             (raw / path.name).symlink_to(path)
 
     first = build_setup_control(scratch)
+    assert first.control.extraction.background_method == "spextool"
     assert tomllib.loads(first.proposed_overrides) == {}
     assert all(f.kind is not RawFrameKind.AMBIGUOUS for f in first.classifications)
     assert first.control.calibrations == reviewed.calibrations
@@ -135,7 +140,16 @@ def test_setup_inventory(tmp_path, night, science, standards, sky, exclusion):
     assert first.overrides_path.read_bytes() == rules.read_bytes()
     assert resolved == build_setup_control(raw)
     summary = build_setup_summary(resolved)
+    # Replay a pre-migration overwrite of the copied plan with the original TOML.
+    assert main(["setup", str(scratch), "--write-log"]) == 0
+    warning = capsys.readouterr().err
+    assert parse_control_file(output) == resolved.control
+    assert resolved.control.extraction.background_method == "spextool"
+    assert first.overrides_path.read_bytes() == rules.read_bytes()
+    log = scratch / f"{night}.obslog.csv"
+    original_log = log.read_bytes()
     if night == "260406":
+        assert not warning
         # The saved rules correct roles and an exclusion only. Require confirmation
         # of the two long gaps, then verify full equality with the archived plan.
         assert {p["comb_id"] for p in summary["products"] if not p["matching"]["selected"]} == {
@@ -153,20 +167,32 @@ def test_setup_inventory(tmp_path, night, science, standards, sky, exclusion):
                 '\n[associations."TOI3884_J3"]\ntelluric_group="HD_106965_J3"\n'
                 '[associations."WASP107_Kgas"]\ntelluric_group="HD_106965_Kgas"\n'
             )
-        resolved = build_setup_control(raw)
-        assert build_setup_summary(resolved)["counts"]["decisions"] == 1
-    # The two production plans opted into on_slit separately from setup.
-    assert resolved.control.extraction.background_method == "spextool"
-    assert (
-        replace(
-            resolved.control,
-            source_path=plan,
-            extraction=replace(
-                resolved.control.extraction, background_method=reviewed.extraction.background_method
-            ),
-        )
-        == reviewed
-    )
+    else:
+        assert 'background_method = "on_slit"' in warning and rules.name in warning
+        with first.overrides_path.open("a") as f:
+            f.write('\n[extraction]\nbackground_method = "on_slit"\n')
+
+    # Compare the entire serialized plan, including the method, at the same scratch path.
+    persistent = first.overrides_path.read_bytes()
+    assert main(["setup", str(scratch), "--write-log"]) == 0
+    assert not capsys.readouterr().err
+    assert first.overrides_path.read_bytes() == persistent
+    assert parse_control_file(output) == reviewed
+    assert log.read_bytes() == original_log
+    report = scratch / f"{night}.setup.json"
+    final = json.loads(report.read_text())
+    if night == "260406":
+        assert final["counts"]["decisions"] == 1
+        assert final["extraction"]["background_method_source"] == "default"
+    else:
+        assert final == summary | {
+            "extraction": {"background_method": "on_slit", "background_method_source": "override"}
+        }
+    paths = (output, first.overrides_path, log, report, scratch / f"{night}.setup.md")
+    before = {path: path.read_bytes() for path in paths}
+    assert main(["setup", str(raw), "--write-log"]) == 0
+    assert not capsys.readouterr().err
+    assert all(path.read_bytes() == data for path, data in before.items())
     assert summary["counts"]["blocks"] == {"260406": 8, "260427": 11, "260428": 6}[night]
     assert summary["counts"]["decisions"] == (3 if night == "260406" else 0)
     assert sum(p["active"] for p in summary["products"]) == science

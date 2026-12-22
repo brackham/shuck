@@ -24,6 +24,8 @@ from shuck.setup_matching import Matching, rank_standards
 from shuck.setup_visits import identity_key, observing_stream
 
 SUPPORTED_MODES = frozenset({"J3", "Kgas"})
+DEFAULT_BACKGROUND_METHOD = "spextool"
+SUPPORTED_BACKGROUND_METHODS = (DEFAULT_BACKGROUND_METHOD, "on_slit")
 ASSOCIATION_FIELDS = ("calib", "dark", "telluric_group")
 TABLE_COLUMNS = {
     "calibrations": (
@@ -90,7 +92,7 @@ class ExtractionSettings:
     background_width: float
     background_degree: int
     trace_degree: int
-    background_method: str = "spextool"
+    background_method: str = DEFAULT_BACKGROUND_METHOD
 
 
 @dataclass(frozen=True)
@@ -234,6 +236,7 @@ class SetupResult:
     observations: dict[str, dict]
     matching: Matching
     object_rules: tuple[ObjectOverride, ...] = ()
+    background_method_overridden: bool = False
 
     @property
     def standard_candidates(self) -> dict[str, tuple[str, ...]]:
@@ -345,6 +348,7 @@ class SetupOverrides:
     objects: tuple[ObjectOverride, ...] = ()
     files: tuple[FileOverride, ...] = ()
     associations: tuple[tuple[str, AssociationOverride], ...] = ()
+    background_method: str | None = None
 
 
 def parse_control_file(path: str | Path) -> ControlFile:
@@ -390,7 +394,7 @@ def parse_control_text(text: str, *, source_path: str | Path | None = None) -> C
         background_width=_config_float(parser, "extraction", "background_width"),
         background_degree=_config_int(parser, "extraction", "background_degree"),
         background_method=parser.get(
-            "extraction", "background_method", fallback="spextool"
+            "extraction", "background_method", fallback=DEFAULT_BACKGROUND_METHOD
         ).strip(),
         trace_degree=_config_int(parser, "extraction", "trace_degree"),
     )
@@ -435,10 +439,25 @@ def parse_setup_overrides(path: str | Path) -> SetupOverrides:
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise ControlFileError(f"Could not parse override file {override_path}: {error}") from error
 
-    unknown_sections = set(document).difference({"objects", "files", "associations"})
+    unknown_sections = set(document).difference({"objects", "files", "associations", "extraction"})
     if unknown_sections:
         names = ", ".join(sorted(unknown_sections))
         raise ControlFileError(f"Unknown top-level override section(s): {names}")
+
+    extraction = document.get("extraction", {})
+    if not isinstance(extraction, dict):
+        raise ControlFileError("Override [extraction] must be a table")
+    _reject_override_fields(extraction, {"background_method"}, "[extraction]")
+    background_method = extraction.get("background_method")
+    if background_method is not None and (
+        not isinstance(background_method, str)
+        or background_method not in SUPPORTED_BACKGROUND_METHODS
+    ):
+        choices = " or ".join(json.dumps(method) for method in SUPPORTED_BACKGROUND_METHODS)
+        raise ControlFileError(
+            f"Override [extraction] background_method must be the string {choices}, "
+            f"got {background_method!r}"
+        )
 
     object_entries = _override_table(document, "objects")
     file_entries = _override_table(document, "files")
@@ -527,6 +546,7 @@ def parse_setup_overrides(path: str | Path) -> SetupOverrides:
         objects=tuple(sorted(objects, key=lambda item: item.object_name.casefold())),
         files=tuple(sorted(files, key=lambda item: item.filename.casefold())),
         associations=tuple(sorted(associations)),
+        background_method=background_method,
     )
 
 
@@ -626,10 +646,9 @@ def build_setup_control(
         if output_path is None
         else Path(output_path).resolve()
     )
+    default_overrides = night_directory / f"{night_directory.name}.overrides.toml"
     resolved_overrides_path = (
-        night_directory / f"{night_directory.name}.overrides.toml"
-        if overrides_path is None
-        else Path(overrides_path).resolve()
+        default_overrides if overrides_path is None else Path(overrides_path).resolve()
     )
     resolved_output = source_path.resolve()
     if resolved_output == resolved_overrides_path.resolve() or resolved_output.is_relative_to(
@@ -638,7 +657,17 @@ def build_setup_control(
         raise ControlFileError(
             "Setup output must be outside raw/ and distinct from the override file"
         )
+    # Protect both the selected rules and the night TOML, including hard links.
+    if source_path.exists() and any(
+        path.exists() and source_path.samefile(path)
+        for path in {resolved_overrides_path, default_overrides}
+    ):
+        raise ControlFileError("Setup output and override file must be distinct")
 
+    has_overrides = resolved_overrides_path.exists()
+    overrides = (
+        parse_setup_overrides(resolved_overrides_path) if has_overrides else SetupOverrides()
+    )
     calibration_directory = night_directory / "cal"
     processing_directory = night_directory / "proc"
     qa_directory = night_directory / "qa"
@@ -648,9 +677,7 @@ def build_setup_control(
     base_classified = tuple(classify_raw_frame(header) for header in scan_fits_headers(raw_path))
     review_notes = list(_identity_notes(base_classified))
     proposed_overrides: str | None = None
-    overrides = SetupOverrides()
-    if resolved_overrides_path.exists():
-        overrides = parse_setup_overrides(resolved_overrides_path)
+    if has_overrides:
         classified = _apply_setup_overrides(base_classified, overrides, review_notes)
     else:
         classified = base_classified
@@ -690,7 +717,18 @@ def build_setup_control(
             relative_to_control(processing_directory),
             relative_to_control(qa_directory),
         ),
-        extraction=ExtractionSettings("A-Sky/Dark", 1, True, 1.0, 1.0, 1.1, 2.0, 0, 2),
+        extraction=ExtractionSettings(
+            reduction_mode="A-Sky/Dark",
+            n_apertures=1,
+            optimal=True,
+            psf_radius=1.0,
+            aperture_radius=1.0,
+            background_start=1.1,
+            background_width=2.0,
+            background_degree=0,
+            trace_degree=2,
+            background_method=overrides.background_method or DEFAULT_BACKGROUND_METHOD,
+        ),
         combine=CombineSettings("robust_weighted_mean", 8.0, 402, 224, False, False, False),
         telluric=TelluricSettings("IP", False),
         calibrations=calibrations,
@@ -707,6 +745,7 @@ def build_setup_control(
         observations=observations,
         matching=matching,
         object_rules=overrides.objects,
+        background_method_overridden=overrides.background_method is not None,
         night_directory=night_directory,
         raw_directory=raw_path,
         output_path=source_path,
@@ -1008,6 +1047,11 @@ def _render_override_suggestions(frames: tuple[ClassifiedFrame, ...]) -> str:
         '# Use [objects."name"] only when the same role applies to every target exposure.',
         '# Use [associations."comb_id"] for group assignments and [files."name.fits"]',
         "# for combination membership or per-exposure exceptions. Use IDs from the .shuck tables.",
+        "",
+        '# Background for all science and standards. The default "spextool" uses fixed windows.',
+        '# Uncomment both lines to request detector-measured windows with "on_slit".',
+        "# [extraction]",
+        '# background_method = "on_slit"',
     ]
     for frame in frames:
         if frame.kind is RawFrameKind.AMBIGUOUS:
@@ -2087,7 +2131,7 @@ def _telluric_group_problem(members: list[DataFrame]) -> str | None:
 
 
 def _validate_v01_settings(control: ControlFile, error: Callable[[str, str], None]) -> None:
-    if control.extraction.background_method not in {"spextool", "on_slit"}:
+    if control.extraction.background_method not in SUPPORTED_BACKGROUND_METHODS:
         error("unsupported-setting", "extraction.background_method must be spextool or on_slit")
     expected = (
         (control.extraction.reduction_mode, "A-Sky/Dark", "extraction.reduction_mode"),
