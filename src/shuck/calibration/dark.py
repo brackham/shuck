@@ -51,7 +51,7 @@ def build_master_dark(
     masks: list[np.ndarray] = []
     configuration: tuple[float, int, int] | None = None
     for path in paths:
-        processed = process_raw_frame(read_ishell_raw(path), calibration)
+        processed = process_raw_frame(read_ishell_raw(path, expected_role="dark"), calibration)
         current = (
             processed.metadata.itime,
             processed.metadata.ndr,

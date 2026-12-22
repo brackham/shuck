@@ -386,6 +386,25 @@ production control files. With the same TOML, repeated setup produced byte-ident
 plans, Markdown, JSON and CSV and preserved the input TOML bytes. This checks
 configuration and dispatch. It does not remeasure the slit or compare new spectra.
 
+## Dark metadata and numerical equivalence
+
+Run `pytest tests/unit/test_dark_metadata.py` without private observations. Check setup
+classification, header-only preflight and both raw readers with individual and simultaneous
+pointing omissions, blanks and a TCS communication failure. Reject ambiguous membership,
+invalid detector or timing cards, malformed HDUs and any change in the group configuration.
+Use identical native detector samples with and without pointing. Require exact equality
+of the reconstructed images, variances and masks and of the corresponding master products,
+including the locations of invalid samples. Pointing enters none of the arithmetic.
+
+The eight-night 2025B and 2026A review found one such failure in 920 darks. On 251013,
+D11 member 00060 recorded `TCS_OK=0` and omitted the four TCS pointing cards. All 920
+recorded a finite `POSANGLE`. With the role-specific check, all 920 passed the metadata
+audit and all ten D11 members contributed to the master. For a repeat comparison, rebuild
+251013 D10, 260427 D04 and 260428 D12 from the same ordered inputs and bundled detector
+assets in separate directories. The pre-change and updated float64 images and variances
+and integer masks agreed exactly. Compare before FITS serialization as well as after it.
+The independent 251013 slit-width mismatch remains open.
+
 ## Comparison sequence
 
 1. Raw MEF reading and detector-corrected image/variance/mask.

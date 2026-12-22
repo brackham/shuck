@@ -18,7 +18,7 @@ def test_build_master_dark_combines_and_records_rejections(
         "c.fits": np.array([[1.0, 1000.0]]),
     }
 
-    monkeypatch.setattr(dark_module, "read_ishell_raw", lambda path: Path(path))
+    monkeypatch.setattr(dark_module, "read_ishell_raw", lambda path, *, expected_role: Path(path))
 
     def process(path: Path, calibration: object) -> SimpleNamespace:
         del calibration

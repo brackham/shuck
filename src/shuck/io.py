@@ -9,14 +9,19 @@ from dataclasses import dataclass
 from datetime import date, time
 from numbers import Number
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from astropy import units as u
 from astropy.coordinates import Angle
 from astropy.io import fits
 
-from shuck.detector import initial_uncorrected_variance, initialize_detector_mask
+from shuck.detector import (
+    initial_uncorrected_variance,
+    initialize_detector_mask,
+    multiple_read_correction,
+)
+from shuck.roles import dark_evidence, role_conflicts
 
 FITS_SUFFIXES = frozenset({".fit", ".fits", ".fts"})
 COMMENTARY_KEYWORDS = frozenset({"", "COMMENT", "HISTORY", "CONTINUE"})
@@ -24,6 +29,7 @@ OBSLOG_PRIORITY_COLUMNS = ("OBJECT", "TCS_OBJ", "DATATYPE", "ITIME", "XDTILT", "
 ISHELL_DETECTOR_SHAPE = (2048, 2048)
 ISHELL_RAW_IMAGE_UNIT = "DN"
 ISHELL_RAW_VARIANCE_UNIT = "DN2"
+ExpectedRole = Literal["dark", "object"]
 
 
 @dataclass(frozen=True)
@@ -100,10 +106,10 @@ class IShellRawMetadata:
     mjd_obs: float
     object_name: str
     beam: str
-    ra: str
-    dec: str
-    airmass: float
-    hour_angle: str
+    ra: str | None
+    dec: str | None
+    airmass: float | None
+    hour_angle: str | None
     position_angle: float
     slit_width_arcsec: float | None = None
 
@@ -141,15 +147,28 @@ class RawIShellFitsError(ValueError):
     """Raised when a FITS file is not a valid native iSHELL raw exposure."""
 
 
-def read_ishell_raw_metadata(path: str | Path) -> IShellRawMetadata:
-    """Read only metadata required downstream from an iSHELL primary header."""
+def read_ishell_raw_metadata(
+    path: str | Path, *, expected_role: ExpectedRole | None = None
+) -> IShellRawMetadata:
+    """Read SpeXTool mc_readishellfits.pro metadata without accessing pixel arrays.
+
+    Only confirmed darks may omit TCS pointing. Object consumers can insist
+    on pointing even when an edited plan disagrees with the header role.
+    """
 
     frame_path = Path(path)
-    header = fits.getheader(frame_path, ext=0)
-    return _parse_ishell_raw_metadata(header, frame_path)
+    with fits.open(frame_path, mode="readonly") as hdus:
+        header = hdus[0].header
+        dark = _confirmed_dark(header, frame_path, expected_role)
+        # Keep primary-only metadata access for other exposure roles.
+        if dark:
+            _validate_raw_hdus(hdus, frame_path)
+        return _parse_ishell_raw_metadata(header, frame_path, dark=dark)
 
 
-def read_ishell_raw(path: str | Path) -> RawIShellFrame:
+def read_ishell_raw(
+    path: str | Path, *, expected_role: ExpectedRole | None = None
+) -> RawIShellFrame:
     """Read one native iSHELL MEF exposure into a DN-valued raw frame.
 
     The reader maps HDU 0 to the native primary difference image, HDU 1 to
@@ -162,16 +181,22 @@ def read_ishell_raw(path: str | Path) -> RawIShellFrame:
     The behavioral reference is SpeXTool 5.0.3
     ``instruments/ishell/pro/mc_readishellfits.pro``. Unlike that broader
     routine, this raw-reader boundary does not normalize by integration time
-    or apply detector corrections, pairing, or calibration.
+    or apply detector corrections, pairing, or calibration. A dark input
+    must be confirmed by the header. Object inputs always require pointing.
     """
 
     frame_path = Path(path)
     with fits.open(frame_path, mode="readonly", memmap=False) as hdus:
         _validate_raw_hdus(hdus, frame_path)
         header = hdus[0].header.copy()
-        metadata = _parse_ishell_raw_metadata(header, frame_path)
+        dark = _confirmed_dark(header, frame_path, expected_role)
+        metadata = _parse_ishell_raw_metadata(header, frame_path, dark=dark)
         decoded_arrays = []
-        for hdu in hdus:
+        for index, hdu in enumerate(hdus):
+            if hdu.data is None or not np.issubdtype(hdu.data.dtype, np.number):
+                raise RawIShellFitsError(
+                    f"HDU {index} does not contain numeric detector data in {frame_path}"
+                )
             decoded = np.array(hdu.data, dtype=np.float64, copy=True)
             decoded /= metadata.divisor
             decoded_arrays.append(decoded)
@@ -246,11 +271,22 @@ def resolve_night_layout(directory: str | Path) -> NightLayout:
     return NightLayout(night_directory=night_directory, raw_directory=raw_directory)
 
 
-def read_fits_header(path: str | Path) -> RawFrameHeader:
-    """Read the setup-relevant metadata from one iSHELL FITS primary header."""
+def read_fits_header(path: str | Path, *, validate_dark: bool = False) -> RawFrameHeader:
+    """Read setup metadata, optionally checking a dark group's native MEF in one open."""
 
     frame_path = Path(path)
-    header = fits.getheader(frame_path, ext=0)
+    with fits.open(frame_path, mode="readonly") as hdus:
+        if validate_dark:
+            _validate_raw_hdus(hdus, frame_path)
+        header = hdus[0].header
+        setup = _parse_fits_header(header, frame_path)
+        if validate_dark:
+            dark = _confirmed_dark(header, frame_path, "dark", setup=setup)
+            _parse_ishell_raw_metadata(header, frame_path, dark=dark)
+        return setup
+
+
+def _parse_fits_header(header: fits.Header, frame_path: Path) -> RawFrameHeader:
     issues: list[str] = []
 
     # Header.get would silently discard a second, potentially conflicting role.
@@ -378,6 +414,7 @@ def _read_fits_header_record(path: Path) -> FitsHeaderRecord:
 
 
 def _validate_raw_hdus(hdus: fits.HDUList, path: Path) -> None:
+    """Check the native MEF structure using headers alone, before decoding."""
     if len(hdus) != 3:
         raise RawIShellFitsError(
             f"Expected exactly 3 HDUs in native iSHELL FITS file {path}; found {len(hdus)}"
@@ -385,20 +422,47 @@ def _validate_raw_hdus(hdus: fits.HDUList, path: Path) -> None:
     if not isinstance(hdus[0], fits.PrimaryHDU):
         raise RawIShellFitsError(f"HDU 0 is not a primary image HDU in {path}")
     for index, hdu in enumerate(hdus):
-        if not isinstance(hdu, (fits.PrimaryHDU, fits.ImageHDU)) or hdu.data is None:
+        if not isinstance(hdu, (fits.PrimaryHDU, fits.ImageHDU)) or not hdu.shape:
             raise RawIShellFitsError(f"HDU {index} is not a populated image HDU in {path}")
-        if hdu.data.shape != ISHELL_DETECTOR_SHAPE:
+        if hdu.shape != ISHELL_DETECTOR_SHAPE:
             raise RawIShellFitsError(
-                f"HDU {index} in {path} has detector shape {hdu.data.shape}; "
+                f"HDU {index} in {path} has detector shape {hdu.shape}; "
                 f"expected {ISHELL_DETECTOR_SHAPE} in (row, column) order"
             )
-        if not np.issubdtype(hdu.data.dtype, np.number):
-            raise RawIShellFitsError(
-                f"HDU {index} does not contain numeric detector data in {path}"
-            )
+        if hdu.header.get("BITPIX") not in (8, 16, 32, 64, -32, -64):
+            raise RawIShellFitsError(f"Invalid BITPIX in HDU {index} of {path}")
 
 
-def _parse_ishell_raw_metadata(header: fits.Header, path: Path) -> IShellRawMetadata:
+def _confirmed_dark(
+    header: fits.Header,
+    path: Path,
+    expected_role: ExpectedRole | None,
+    *,
+    setup: RawFrameHeader | None = None,
+) -> bool:
+    """Require positive setup evidence even when the caller expects a dark."""
+
+    if expected_role == "object":
+        return False
+    if expected_role not in (None, "dark"):
+        raise ValueError(f"Unknown expected role {expected_role!r}")
+    if setup is None:
+        try:
+            setup = _parse_fits_header(header, path)
+        except ValueError as error:
+            raise RawIShellFitsError(f"{error} in {path}") from error
+    if dark_evidence(setup):
+        return True
+    if expected_role == "dark":
+        detail = ", ".join(role_conflicts(setup)) or (
+            f"DATATYPE={setup.datatype!r}, OBJECT={setup.object_name!r}, "
+            f"XDTILT={setup.mode!r}, SLIT={setup.slit!r}"
+        )
+        raise RawIShellFitsError(f"Expected a confirmed dark in {path}: {detail}")
+    return False
+
+
+def _parse_ishell_raw_metadata(header: fits.Header, path: Path, *, dark: bool) -> IShellRawMetadata:
     instrument = _required_value(header, "INSTRUME", str, path)
     if instrument.casefold() != "ishell spectrograph":
         raise RawIShellFitsError(
@@ -410,6 +474,10 @@ def _parse_ishell_raw_metadata(header: fits.Header, path: Path) -> IShellRawMeta
     ndr = _required_positive_int(header, "NDR", path)
     table_se = _required_positive_float(header, "TABLE_SE", path)
     divisor = _required_positive_float(header, "DIVISOR", path)
+    try:
+        multiple_read_correction(itime, ndr, table_se)
+    except ValueError as error:
+        raise RawIShellFitsError(f"{error} in {path}") from error
     mode = _required_value(header, "XDTILT", str, path)
     filename = _required_value(header, "IRAFNAME", str, path)
     object_name = _required_value(header, "OBJECT", str, path)
@@ -429,7 +497,9 @@ def _parse_ishell_raw_metadata(header: fits.Header, path: Path) -> IShellRawMeta
         raise RawIShellFitsError(f"Invalid TIME_OBS={time_text!r} in {path}") from error
 
     mjd_obs = _required_finite_float(header, "MJD_OBS", path)
-    airmass = _required_positive_float(header, "TCS_AM", path)
+    airmass = None
+    if not dark or _optional_value(header, "TCS_AM", str) is not None:
+        airmass = _required_positive_float(header, "TCS_AM", path)
     position_angle = _required_finite_float(header, "POSANGLE", path)
     slit_value = header.get("SLIT")
     try:
@@ -444,12 +514,15 @@ def _parse_ishell_raw_metadata(header: fits.Header, path: Path) -> IShellRawMeta
         raise RawIShellFitsError(
             f"Invalid SLIT={slit_width_arcsec!r} in {path}; expected value > 0"
         )
-    ra = _required_value(header, "TCS_RA", str, path)
-    dec = _required_value(header, "TCS_DEC", str, path)
-    hour_angle = _required_value(header, "TCS_HA", str, path)
-    _validate_angle(ra, "TCS_RA", u.hourangle, path)
-    _validate_angle(dec, "TCS_DEC", u.deg, path)
-    _validate_angle(hour_angle, "TCS_HA", u.hourangle, path)
+
+    def pointing_angle(keyword: str, unit: u.UnitBase) -> str | None:
+        value = _optional_value(header, keyword, str)
+        if value is None:
+            if dark:
+                return None
+            raise RawIShellFitsError(f"Missing required {keyword} in {path}")
+        _validate_angle(value, keyword, unit, path)
+        return value
 
     return IShellRawMetadata(
         itime=itime,
@@ -464,16 +537,18 @@ def _parse_ishell_raw_metadata(header: fits.Header, path: Path) -> IShellRawMeta
         mjd_obs=mjd_obs,
         object_name=object_name,
         beam=beam,
-        ra=ra,
-        dec=dec,
+        ra=pointing_angle("TCS_RA", u.hourangle),
+        dec=pointing_angle("TCS_DEC", u.deg),
         airmass=airmass,
-        hour_angle=hour_angle,
+        hour_angle=pointing_angle("TCS_HA", u.hourangle),
         position_angle=position_angle,
         slit_width_arcsec=slit_width_arcsec,
     )
 
 
 def _required_value(header: fits.Header, keyword: str, converter: type[Any], path: Path) -> Any:
+    if converter is float and isinstance(header.get(keyword), bool):
+        raise RawIShellFitsError(f"Invalid {keyword} in {path}; expected a number, got a boolean")
     try:
         value = _optional_value(header, keyword, converter)
     except ValueError as error:
@@ -525,7 +600,7 @@ def _optional_value(header: fits.Header, keyword: str, converter: type[Any]) -> 
         return None
     try:
         converted = converter(value)
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, OverflowError) as error:
         raise ValueError(f"Invalid {keyword}={value!r}") from error
     return converted.strip() if isinstance(converted, str) else converted
 

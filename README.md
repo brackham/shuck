@@ -51,6 +51,10 @@ role defaults to `ignore` and can pass preflight. Check these files even if the 
 reports zero blocking decisions. Then compare the observing sequence with the proposed
 products. Several visits can feed one product. The plan uses only active A exposures.
 
+For a [confirmed dark](docs/CONTROL_FILE_SPEC.md#darks-read--darks-end), missing or blank
+`TCS_AM`, `TCS_RA`, `TCS_DEC` and `TCS_HA` need no header edits. Preflight checks the
+dark's detector and exposure metadata. Science and telluric standards still require pointing.
+
 For example, the reviewed April 27 night with `on_slit` in the override file gives this overview.
 
 ```text

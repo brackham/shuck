@@ -690,6 +690,18 @@ Dark groups match exactly on `(ITIME, NDR, CO_ADDS)`; format version 1 does not 
 integration-time tolerance. A group with fewer than five files produces a warning, but dark-frame
 count alone is never fatal.
 
+Preflight checks every listed dark against the [raw classification rules](#data-read--data-end)
+and the [native FITS and metadata requirements](PIPELINE_SPEC.md#detector-readcorrection).
+It reads the HDU headers without loading detector arrays. The master-dark builder requires
+the same positive dark identification. Neither a table entry, a missing pointing nor
+`TCS_OK=0` establishes the role. Conflicting `DATATYPE` cards or detector and lamp aliases
+prevent confirmation.
+
+An identified dark may lack any combination of `TCS_AM`, `TCS_RA`, `TCS_DEC` and `TCS_HA`.
+Blank cards count as unavailable. Malformed nonblank values still fail. No override or
+substitute sky position is needed. A successful check establishes metadata compatibility
+only. It does not test detector pixels or establish slit compatibility.
+
 ### `standards read` / `standards end`
 
 One row per telluric standard identity. Required fields:

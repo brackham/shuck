@@ -257,7 +257,7 @@ def run_pipeline(
                         read_extracted_exposure(
                             cached,
                             source_path=source,
-                            metadata=read_ishell_raw_metadata(source),
+                            metadata=read_ishell_raw_metadata(source, expected_role="object"),
                             plate_scale_arcsec_per_pixel=plate_scale,
                         )
                     )

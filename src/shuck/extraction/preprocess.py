@@ -62,7 +62,9 @@ def preprocess_exposure(
     if background_method not in {"spextool", "on_slit"}:
         raise ValueError(f"unsupported background method {background_method!r}")
     source = Path(path)
-    processed = process_raw_frame(read_ishell_raw(source), detector_calibration)
+    processed = process_raw_frame(
+        read_ishell_raw(source, expected_role="object"), detector_calibration
+    )
     if processed.metadata.mode != normalized_flat.mode:
         raise ValueError(
             f"exposure mode {processed.metadata.mode!r} does not match flat mode "

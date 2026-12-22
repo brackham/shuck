@@ -2,12 +2,19 @@
 
 from datetime import datetime, timedelta
 
+import numpy as np
 import pytest
 from astropy.io import fits
 
 
 @pytest.fixture
-def night(tmp_path):
+def small_detector(monkeypatch):
+    """Use compact MEFs for setup and metadata-only validation tests."""
+    monkeypatch.setattr("shuck.io.ISHELL_DETECTOR_SHAPE", (2, 2))
+
+
+@pytest.fixture
+def night(tmp_path, small_detector):
     root = tmp_path / "night"
     raw = root / "raw"
     raw.mkdir(parents=True)
@@ -33,9 +40,18 @@ def night(tmp_path):
             TCS_RA="01:23:45",
             TCS_DEC="-05:16:20",
         )
+        if target == "dark":
+            header.update(IRAFNAME=name, TABLE_SE=0.5, DIVISOR=4, POSANGLE=0.0, TCS_HA="00:00:00")
         header.update(cards)
-        fits.PrimaryHDU(
+        primary = fits.PrimaryHDU(
             header=fits.Header({k: v for k, v in header.items() if v is not None})
-        ).writeto(raw / name)
+        )
+        if target == "dark":
+            primary.data = np.zeros((2, 2), dtype=np.int16)
+            fits.HDUList(
+                [primary, fits.ImageHDU(primary.data), fits.ImageHDU(primary.data)]
+            ).writeto(raw / name)
+        else:
+            primary.writeto(raw / name)
 
     return root, write

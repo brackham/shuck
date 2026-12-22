@@ -3,6 +3,7 @@ import tomllib
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 from astropy.io import fits
 
@@ -19,6 +20,8 @@ from shuck.control import (
     write_control_file,
 )
 from shuck.io import read_fits_header
+
+pytestmark = pytest.mark.usefixtures("small_detector")
 
 
 def _write_frame(
@@ -65,6 +68,17 @@ def _write_frame(
         header.update(extra_header)
     path = directory / filename
     hdus = [fits.PrimaryHDU(header=header)]
+    if mode == "Darks":
+        hdus[0].header.update(
+            IRAFNAME=filename,
+            DATE_OBS="2023-02-25",
+            TIME_OBS="00:00:00",
+            TABLE_SE=0.5,
+            DIVISOR=4,
+            POSANGLE=0.0,
+        )
+        hdus[0].data = np.zeros((2, 2), dtype=np.int16)
+        hdus.extend([fits.ImageHDU(hdus[0].data), fits.ImageHDU(hdus[0].data)])
     if extension_header is not None:
         hdus.append(fits.ImageHDU(header=fits.Header(extension_header)))
     fits.HDUList(hdus).writeto(path)
