@@ -97,6 +97,63 @@ shuck telluric night.shuck
 shuck merge night.shuck
 ```
 
+### Look up telluric standards
+
+Ordinary setup and reduction work offline. Optional lookups use the existing Astropy
+installation and the Harvard VizieR mirror. No Astroquery installation or API key is
+needed. Only the lookup flags send standard positions or catalog numbers to VizieR.
+Use a working copy of a night when comparing against a saved plan. Setup always
+regenerates the default plan and reports.
+
+```bash
+shuck setup night --write-log
+# Review roles, cuts and group IDs in night/night.setup.md. Save corrections in the TOML.
+shuck setup night --write-log --resolve-standards
+```
+
+Open **Catalog review** in `night/night.setup.md`. The ordinary **Telluric standards**
+table still shows only adopted values. Check the names and offsets for each visit.
+An alias can agree with the pointing even when the spectral type is unsuitable.
+Check the hydrogen lines, possible variability and competing RV measurements. A
+catalog velocity may differ from the systemic velocity. Use the full records and
+per-file separations in `night.setup.json` when in doubt.
+
+For example, suppose the fictional header `HIP222` matches HD 111 by ID and
+position and the observer verifies the catalog values. Add the reviewed block to
+`night/night.overrides.toml`. Preserve the provenance comment from the report.
+If the table already exists, insert just the missing lines there.
+
+```toml
+[objects."HIP222"]
+frametype = "standard"
+# VizieR 2026-12-22 · HD 111, HIP 222, ASCC 17 (illustrative)
+# I/280B/ascc Johnson B/V (mag), I/355/gaiadr3 RV (km/s)
+catalog_id = "HD 111"
+bmag = 7.1
+vmag = 7.0
+rv_kms = -4.3
+
+[associations."Planet_J3"]
+telluric_group = "HIP222_J3"
+```
+
+Use the actual group IDs from the matching table. An approved `catalog_id` records
+identity without renaming the target or changing its group ID. A position-only match
+needs independent confirmation, for example from a finding chart or another catalog.
+If evidence conflicts, investigate before approving anything. Leave unknown values
+absent. A referenced missing RV still blocks a full reduction.
+
+```bash
+shuck setup night                       # offline, reads the reviewed TOML
+# Check night/night.shuck, including any nondefault extraction settings.
+shuckit night/night.shuck               # offline, after preflight decisions are resolved
+```
+
+Archive the lookup reports separately if needed before regenerating them. Only the
+TOML persists approval. A later `shuck setup night --refresh-standards` requests new
+data and still leaves the TOML untouched. See [matching limits and cache behavior](docs/CONTROL_FILE_SPEC.md#standard-catalog-review)
+and the [three-night validation](docs/VALIDATION_PLAN.md#standard-catalog-validation).
+
 ### Inspect a reduced night
 
 Open `qa/index.html` in a browser. The terminal prints its path when `shuckit` finishes.

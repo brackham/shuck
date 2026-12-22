@@ -55,6 +55,16 @@ class RawFrameHeader:
     tcs_am: str | None = None
     tcs_ra: str | None = None
     tcs_dec: str | None = None
+    tcs_ok: str | None = None
+    tcs_nsra: str | None = None
+    tcs_nsde: str | None = None
+    ls_valid: str | None = None
+    ls_cs: str | None = None
+    ls_eq: str | None = None
+    ls_ep: str | None = None
+    ls_ra: str | None = None
+    ls_dec: str | None = None
+    ls_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -280,6 +290,16 @@ def read_fits_header(path: str | Path) -> RawFrameHeader:
         tcs_am=_optional_value(header, "TCS_AM", str),
         tcs_ra=_optional_value(header, "TCS_RA", str),
         tcs_dec=_optional_value(header, "TCS_DEC", str),
+        tcs_ok=_optional_value(header, "TCS_OK", str),
+        tcs_nsra=_optional_value(header, "TCS_NSRA", str),
+        tcs_nsde=_optional_value(header, "TCS_NSDE", str),
+        ls_valid=_optional_value(header, "LS_VALID", str),
+        ls_cs=_optional_value(header, "LS_CS", str),
+        ls_eq=_optional_value(header, "LS_EQ", str),
+        ls_ep=_optional_value(header, "LS_EP", str),
+        ls_ra=_optional_value(header, "LS_RA", str),
+        ls_dec=_optional_value(header, "LS_DEC", str),
+        ls_name=_optional_value(header, "LS_NAME", str),
     )
 
 

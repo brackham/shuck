@@ -283,6 +283,76 @@ and 100.7° separation. No alternate correction was computed. HIP190367 itself h
 S/N 18.50 in the independent 260428 J3 product. See [scientific QA](#scientific-qa-validation)
 for the estimators. Neither these measurements nor stellar parameters enter ranking.
 
+## Standard catalog validation
+
+Follow the [catalog policy](CONTROL_FILE_SPEC.md#standard-catalog-review). Unit
+tests use synthetic VOTables through the real transport boundary. Run
+`pytest tests/unit/test_setup_catalog.py` without a network or private data.
+Check a moving star at +60° declination, conflicting pointings across visits,
+repeated fields, alternate labels, an incorrect prefix, ambiguous Gaia sources,
+missing measurements, timeouts, cache expiry, refresh and offline regeneration.
+A name-only or ambiguous result must never produce adopted metadata.
+
+For a private replay, use the three-night layout and regression commands above.
+Create fresh temporary night directories, link individual raw files read-only
+and copy the reviewed TOML into each. Set `XDG_CACHE_HOME` to a clean scratch
+directory shared by the replays. From the parent of the temporary nights run
+the following, saving a copy of each set of outputs between steps.
+
+```bash
+shuck setup 260427 --write-log
+shuck setup 260427 --write-log --resolve-standards
+shuck setup 260427 --write-log
+```
+
+Repeat for each draft and reviewed night. Compare the control, CSV, TOML and all
+JSON fields outside `catalog`. Inspect each candidate, its timestamp and separations.
+Recheck the 260406 confirmations only in a temporary copy. Inspect saved telluric
+headers for historical B, V and RV. Do not use products to select an identity.
+
+### Three-night results
+
+The December 2026 VizieR replay used ASCC-2.5 V3, XHIP and Gaia DR3. Compare
+the draft and reviewed decisions with [PR #21](#telluric-matching-in-setup).
+All 657 data rows and every ranking, choice, calibration and grouping were
+unchanged between offline and catalog runs. The observer TOML and CSV were
+byte-identical. Both unconfirmed 260406 groups stayed open. Confirming them
+in a scratch copy recovered the archived assignments. The separate 260427
+archived rules also reproduced their original assignments.
+
+| Night | Active A standards | Identities | Largest slew / pointing offset (arcsec) | Explicit pairings preserved |
+| --- | ---: | ---: | ---: | ---: |
+| 260406 | 14 | 1 | 0.057 / 4.028 | 0 |
+| 260427 | 29 | 3 | 0.126 / 7.227 | 5 |
+| 260428 | 11 | 2 | 0.126 / 7.548 | 3 |
+
+Both repeated fields were cache hits and were verified anew. Independent
+propagation from Gaia J2016.0 gave offsets within 0.14″ of the ASCC results.
+All four unique ASCC sources had unique Gaia counterparts within 0.103″.
+The data do not establish a false-match rate in crowded fields.
+
+- A positional query on the repeated HIP190367 slew returned HD 190367 /
+  HIP 98903. The literal HIP number returned no ASCC row. Hipparcos independently
+  links the two valid identifiers. A separate [Gaia DR3 variability query](https://vizier.cfa.harvard.edu/viz-bin/VizieR-4?-source=I/358/vclassre&Source=6880753696587521408)
+  returns the combined DSCT/GDOR/SXPHE class. Gaia DR3 supplies no RV.
+  The reviewed zero remains an assumption. The A9 V classification also makes
+  the Vega color and line assumptions questionable.
+- HD 106965 is an example of the limits of the tables. The compiled spectral
+  types are early A. [Shokry et al. (2018), p. 12 and Fig. C.36](https://www.aanda.org/articles/aa/pdf/2018/01/aa31536-17.pdf)
+  report emission and possible shell features for HIP 59970. Gaia and XHIP
+  velocities differ by 16.26 km/s. Check the literature and actual spectrum.
+  The saved 260406 telluric headers contain values absent from the setup rules.
+- HD 121968 is a B star. The low-quality XHIP measurement is no replacement for
+  a reviewed spectroscopic velocity. [McEvoy et al. (2017), Table 4](https://pureadmin.qub.ac.uk/ws/portalfiles/portal/131816785/McEvoy_2017_ApJ_842_32.pdf)
+  support the adopted +29 km/s with a UVES uncertainty of 3 km/s.
+- HD 129653 has differing A2 and A4 V classifications and an XHIP variability
+  flag. Its Gaia RV agrees with the approved value. Check photometric epoch and
+  intrinsic line residuals separately from the large airmass differences.
+
+The largest difference between ASCC and saved-product photometry was 0.015 mag.
+This comparison tests bookkeeping and identity evidence. It cannot certify
+any of the standards for A0 V correction.
+
 ## Comparison sequence
 
 1. Raw MEF reading and detector-corrected image/variance/mask.

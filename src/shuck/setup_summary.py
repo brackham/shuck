@@ -199,6 +199,7 @@ def _products(result, exposures):
             groups[r["comb_id"]].append(r)
     products, standards = [], []
     stars = {s.target: s for s in result.control.standards}
+    approved = {r.object_name: r.catalog_id for r in result.object_rules if r.catalog_id}
     for group, rows in groups.items():
         first = rows[0]
         target, mode = first["shuck_object"], first["mode"]
@@ -235,6 +236,8 @@ def _products(result, exposures):
                 ),
                 science_groups=_users(exposures, "telluric_group", group),
             )
+            if target in approved:
+                item["catalog_id"] = approved[target]
             standards.append(item)
     return products, standards
 

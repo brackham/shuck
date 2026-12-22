@@ -58,6 +58,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write <night-directory>/<night-directory>.obslog.csv from all FITS headers.",
     )
 
+    setup.add_argument(
+        "--resolve-standards",
+        action="store_true",
+        help="Review standard identities and values with VizieR (may use network).",
+    )
+    setup.add_argument(
+        "--refresh-standards",
+        action="store_true",
+        help="Resolve standards using fresh VizieR queries, bypassing the local cache.",
+    )
+
     qa = subparsers.add_parser("qa", help="Build an offline HTML report from saved products.")
     qa.add_argument("control_file")
     qa.add_argument(
@@ -162,6 +173,12 @@ def _setup(args: argparse.Namespace) -> None:
         overrides_path=args.overrides,
     )
     output_path = result.output_path
+    if (
+        output_path.exists()
+        and result.overrides_path.exists()
+        and output_path.samefile(result.overrides_path)
+    ):
+        raise ControlFileError("Setup output and override file must be distinct")
     reviewed_default_rerun = args.output is None and result.proposed_overrides is None
     if output_path.exists() and not args.overwrite and not reviewed_default_rerun:
         raise ControlFileError(f"output file already exists: {output_path}")
@@ -178,6 +195,10 @@ def _setup(args: argparse.Namespace) -> None:
             or path.resolve() in {output_path.resolve(), result.overrides_path.resolve()}
         ):
             raise ControlFileError(f"Unsafe or conflicting setup report path: {path}")
+    if args.resolve_standards or args.refresh_standards:
+        from shuck.setup_catalog import resolve_standards
+
+        summary["catalog"] = resolve_standards(result, summary, refresh=args.refresh_standards)
     markdown = render_markdown(summary)
     structured = json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False)
     write_control_file(
