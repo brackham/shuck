@@ -367,7 +367,7 @@ def test_reused_extraction_manifest_records_discovered_pair(archive, monkeypatch
     monkeypatch.setattr(
         pipeline, "load_flat_info", lambda *a: SimpleNamespace(plate_scale_arcsec_per_pixel=0.12)
     )
-    monkeypatch.setattr(pipeline, "read_ishell_raw_metadata", lambda *a: None)
+    monkeypatch.setattr(pipeline, "read_ishell_raw_metadata", lambda *a, **k: None)
     monkeypatch.setattr(pipeline, "read_extracted_exposure", lambda *a, **k: object())
     result = pipeline.run_pipeline(control, through="extract", reuse_extractions=True)
     assert len(result.qa_files) == 2

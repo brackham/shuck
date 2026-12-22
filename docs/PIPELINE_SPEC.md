@@ -78,6 +78,23 @@ corrections belong to later processing stages. The native primary difference is 
 diagnostics, but equality with the independently reconstructed pedestal-minus-signal image is neither
 assumed nor enforced.
 
+Native files have three 2048 × 2048 image HDUs. The reader keeps the original primary
+header and checks `INSTRUME` (iSHELL Spectrograph), `XDTILT`, `IRAFNAME`, `OBJECT`, `BEAM`
+(A or B), `DATE_OBS`, `TIME_OBS`, finite `MJD_OBS` and finite `POSANGLE`. The detector
+requires positive finite `ITIME`, `TABLE_SE` and `DIVISOR`, positive integral `NDR` and
+`CO_ADDS`, and a finite, nonnegative multiple-read variance factor.
+
+| Raw role | Pointing required by the reader |
+| --- | --- |
+| Science and telluric standards, including reused extractions | Positive finite `TCS_AM` and valid `TCS_RA`, `TCS_DEC`, `TCS_HA` |
+| Flats, arcs and unconfirmed roles | Same requirements |
+| [Confirmed dark](CONTROL_FILE_SPEC.md#darks-read--darks-end) | Each of these four fields may independently be absent or blank. Supplied values undergo the usual checks. |
+
+Both raw readers return `None` for each unavailable dark pointing field. They preserve
+valid values independently of `TCS_OK`. Detector correction and dark combination use
+no pointing quantities. `POSANGLE` is recorded separately from the TCS parallactic
+angle `TCS_PA` and remains required.
+
 ### Master dark
 
 Group by detector/exposure configuration, not by an assumed number of frames. Combine using the

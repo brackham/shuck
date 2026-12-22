@@ -258,16 +258,22 @@ def initial_uncorrected_variance(
     gain = _positive_finite_float(gain, "gain")
     read_noise = _positive_finite_float(read_noise, "read_noise")
 
+    correction = multiple_read_correction(itime, ndr, table_se)
+    shot_variance = np.abs(image) * divisor * correction / ndr / (coadds**2) / gain
+    read_variance = 2.0 * read_noise**2 / ndr / coadds / gain**2
+    return shot_variance + read_variance
+
+
+def multiple_read_correction(itime: float, ndr: int, table_se: float) -> float:
+    """Check the shot-noise factor from SpeXTool 5.0.3 mc_readishellfits.pro."""
+
     correction = 1.0 - table_se * (ndr**2 - 1.0) / (3.0 * itime * ndr)
     if not np.isfinite(correction) or correction < 0.0:
         raise ValueError(
             "ITIME, NDR, and TABLE_SE produce a negative or non-finite "
             "multiple-read variance correction"
         )
-
-    shot_variance = np.abs(image) * divisor * correction / ndr / (coadds**2) / gain
-    read_variance = 2.0 * read_noise**2 / ndr / coadds / gain**2
-    return shot_variance + read_variance
+    return correction
 
 
 def initialize_detector_mask(shape: Sequence[int]) -> np.ndarray:

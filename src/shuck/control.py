@@ -20,6 +20,8 @@ from shuck.io import (
     resolve_night_layout,
     scan_fits_headers,
 )
+from shuck.roles import casefold as _casefold
+from shuck.roles import dark_evidence, has_trusted_dark_signature, role_conflicts
 from shuck.setup_matching import Matching, rank_standards
 from shuck.setup_visits import identity_key, observing_stream
 
@@ -553,13 +555,8 @@ def parse_setup_overrides(path: str | Path) -> SetupOverrides:
 def classify_raw_frame(header: RawFrameHeader) -> ClassifiedFrame:
     """Interpret per-exposure iSHELL setup metadata, independent of target identity."""
 
-    reasons = list(header.issues)
-    if _casefold(header.instrument) != "ishell spectrograph":
-        reasons.append(f"unsupported or missing INSTRUME={header.instrument!r}")
+    reasons = role_conflicts(header)
     datatype = _casefold(header.datatype)
-    if any(_casefold(value) != datatype for value in header.additional_datatypes):
-        values = (header.datatype, *header.additional_datatypes)
-        reasons.append(f"conflicting DATATYPE cards {values!r}")
     if reasons:
         return ClassifiedFrame(header, RawFrameKind.AMBIGUOUS, tuple(reasons))
 
@@ -592,12 +589,9 @@ def _classify_calibration(header: RawFrameHeader) -> ClassifiedFrame:
         return ClassifiedFrame(header, kind, frametype_source=f"DATATYPE=calibration, {evidence}")
 
     name = _casefold(header.object_name)
-    if _has_trusted_dark_signature(header):
-        return identified(RawFrameKind.DARK, "dark filename and SLIT=Mirror")
-    if _casefold(header.mode) == "darks":
-        return identified(RawFrameKind.DARK, "XDTILT=Darks")
+    if evidence := dark_evidence(header):
+        return identified(RawFrameKind.DARK, evidence)
     by_object = {
-        "dark": RawFrameKind.DARK,
         "qth": RawFrameKind.FLAT,
         "thar on": RawFrameKind.ARC_ON,
         "thar off": RawFrameKind.ARC_OFF,
@@ -1008,21 +1002,11 @@ def _filename_fields(filename: str) -> re.Match[str] | None:
     )
 
 
-def _has_trusted_dark_signature(header: RawFrameHeader) -> bool:
-    """Return whether an iSHELL header has the unambiguous v0.1 dark signature."""
-
-    return (
-        _casefold(header.datatype) == "calibration"
-        and "dark" in header.path.name.casefold()
-        and _casefold(header.slit) == "mirror"
-    )
-
-
 def _has_expected_calibration_filename_object(frame: ClassifiedFrame) -> bool:
     """Return whether a filename/OBJECT difference is normal iSHELL calibration metadata."""
 
     header = frame.header
-    if _has_trusted_dark_signature(header):
+    if has_trusted_dark_signature(header):
         return True
     expected = {
         RawFrameKind.FLAT: ("flat", "qth"),
@@ -1189,6 +1173,8 @@ def validate_control_file(control: ControlFile) -> ValidationReport:
         error,
     )
     raw_directory = _resolve_raw_directory(control)
+    # Decide before caching, even if a file is also listed in another table.
+    dark_files = {name for group in control.darks for name in group.files}
     header_cache: dict[str, RawFrameHeader | None] = {}
 
     def checked_header(reference: FileReference, owner: str) -> RawFrameHeader | None:
@@ -1203,7 +1189,7 @@ def validate_control_file(control: ControlFile) -> ValidationReport:
             header_cache[reference] = None
             return None
         try:
-            header = read_fits_header(path)
+            header = read_fits_header(path, validate_dark=reference in dark_files)
         except (OSError, ValueError) as exception:
             error("invalid-fits", f"Could not read {owner} file {path}: {exception}")
             header = None
@@ -1264,13 +1250,8 @@ def validate_control_file(control: ControlFile) -> ValidationReport:
             if actual != expected:
                 error(
                     "incompatible-dark",
-                    f"Dark group {group.dark_id} expects configuration {expected}, but "
+                    f"Dark group {group.dark_id} expects (ITIME, NDR, CO_ADDS) {expected}, but "
                     f"{header.path.name} has {actual}",
-                )
-            if classify_raw_frame(header).kind is not RawFrameKind.DARK:
-                error(
-                    "incompatible-dark",
-                    f"Dark group {group.dark_id} includes non-dark file {header.path.name}",
                 )
 
     standard_targets = {standard.target: standard for standard in control.standards}
@@ -2193,10 +2174,6 @@ def _canonical_mode(value: str | None) -> str | None:
 
 def _state_is(value: str | None, expected: str) -> bool:
     return _casefold(value) == expected.casefold()
-
-
-def _casefold(value: str | None) -> str:
-    return value.strip().casefold() if value else ""
 
 
 def _contains_word(value: str, word: str) -> bool:
