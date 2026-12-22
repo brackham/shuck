@@ -54,6 +54,8 @@ def render_terminal(s: dict) -> str:
         lines.append(f"  {c['status'].upper()}  {detail}")
     if len(decisions) > 5:
         lines.append(f"  + {len(decisions) - 5} more in {s['files']['markdown']}")
+    if "catalog" in s:
+        lines.extend(_catalog_terminal(s["catalog"], s["files"]["markdown"]))
     return "\n".join(lines)
 
 
@@ -242,6 +244,8 @@ def render_markdown(s: dict) -> str:
     date = next(iter(dates)) if len(dates) == 1 else ""
     _visits(lines, s, date)
     _groups(lines, s, decisions)
+    if "catalog" in s:
+        _catalog(lines, s["catalog"])
     _matching(lines, s)
     _inputs(lines, s, date)
     _diagnostics(lines, s, decisions)
@@ -402,6 +406,123 @@ def _groups(lines, s, decisions):
             )
             for p in s["standards"]
         ),
+    )
+
+    for target, label in dict.fromkeys(
+        (g["target"], g["catalog_id"]) for g in s["standards"] if g.get("catalog_id")
+    ):
+        lines.extend([f"Observer identification · `{target}` = {label}", ""])
+
+
+def _catalog_terminal(catalog, markdown):
+    yield f"VizieR review · suggestions only · see {markdown}"
+    for review in catalog["reviews"]:
+        candidates = review["candidates"]
+        prefix = f"  {review['target']} · {review['identity']}"
+        if review["adopted"]["rv_kms"] == 0:
+            prefix += " · check adopted zero RV"
+        if len(candidates) != 1:
+            yield f"{prefix} · {_count(len(candidates), 'candidate')}"
+            continue
+        c = candidates[0]
+        missing = "missing " + _join(c["missing"]) if c["missing"] else "B/V/RV measured"
+        status = _join(q["status"] for q in review["queries"])
+        yield f"{prefix} · {c['identifier']} · {missing} · {status}"
+        if c["suitability"]:
+            yield "    " + _join(c["suitability"])
+
+
+def _measurement(value, error):
+    return f"{value} ± {error}" if value is not None and error is not None else _show(value)
+
+
+def _catalog(lines, catalog):
+    from shuck.standard_catalog import ASCC, XHIP
+
+    lines.extend(
+        [
+            "## Catalog review · VizieR",
+            "",
+            "Suggestions only. Compare with the adopted table above. Verify identity, stellar "
+            "suitability and systemic RV before copying missing fields into the overrides. "
+            "A position alone needs independent confirmation. No ranking or plan changed. "
+            "Catalogs can miss emission and companions. Inspect the hydrogen profiles.",
+            "",
+            "Offsets show the largest separation over active A files. B/V are ASCC Johnson "
+            "magnitudes. RV is Gaia DR3 in km/s. XHIP velocities are comparison data only. "
+            "Differences are catalog minus adopted, in B, V, RV order.",
+            "",
+        ]
+    )
+    if not catalog["reviews"]:
+        lines.extend(["No active standard identities.", ""])
+    for r in catalog["reviews"]:
+        lines.extend([f"### `{r['target']}` · {r['identity']}", ""])
+        queries = _join(f"{q['status']} {q['retrieved_utc'] or ''}".strip() for q in r["queries"])
+        lines.extend([f"Header labels · {_join(r['header_labels'])}  ", f"Queries · {queries}", ""])
+        for c in r["candidates"]:
+            records = c["records"]
+            star, x = records[ASCC], records[XHIP]
+            offsets = c["max_arcsec"]
+            labels = [
+                "name match" if c["name_match"] else "different name",
+                "within limits" if c["consistent"] else "position not confirmed",
+            ]
+            lines.extend(
+                [
+                    f"**{_join(c['aliases'])}** · {_join(labels)}  ",
+                    f"ASCC / XHIP · {_show(star.get('SpType'))} / {_show(x.get('SpType'))} "
+                    f"· XHIP classes · `{_show(x.get('Classes'))}`  ",
+                    f"Slew / TCS (arcsec) · {fmt(offsets['slew'], 3)} / "
+                    f"{fmt(offsets['pointing'], 3)}",
+                    "",
+                ]
+            )
+            values = [_measurement(v, c["uncertainties"][k]) for k, v in c["parameters"].items()]
+            delta = " / ".join(_signed(v, 3) for v in c["delta"].values())
+            _table(
+                lines,
+                ["B", "V", "Gaia DR3 RV", "XHIP RV (quality)", "Δ B / V / RV"],
+                [
+                    [
+                        *values,
+                        (
+                            _measurement(x["RV"], x.get("e_RV")) + f" ({_show(x.get('q_RV'))})"
+                            if x.get("RV") is not None
+                            else None
+                        ),
+                        delta,
+                    ]
+                ],
+            )
+            if x.get("r_RV"):
+                lines.append(f"- XHIP RV reference · {x['r_RV']}")
+            if c["missing"]:
+                lines.append("- Missing catalog fields · " + _join(c["missing"]))
+            for note in c["issues"] + c["suitability"]:
+                lines.append("- " + note)
+            if not c["suitability"]:
+                lines.append("- No suitability flag in these records. Check the observed spectrum.")
+            lines.append("")
+        if r["notes"]:
+            lines.extend([*("- " + note for note in r["notes"]), ""])
+        if r["suggestion"]:
+            lines.extend(
+                [
+                    "After review, add only these fields. Check the scope of the object rule.",
+                    "",
+                    "```toml",
+                    r["suggestion"],
+                    "```",
+                    "",
+                ]
+            )
+    lines.extend(
+        [
+            "Sources · " + _join(f"{k} ({v})" for k, v in catalog["references"].items()) + ".",
+            "See JSON for query URLs, per-file comparisons, catalog flags and references.",
+            "",
+        ]
     )
 
 

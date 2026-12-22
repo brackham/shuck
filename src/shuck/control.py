@@ -233,6 +233,7 @@ class SetupResult:
     observing_order: str
     observations: dict[str, dict]
     matching: Matching
+    object_rules: tuple[ObjectOverride, ...] = ()
 
     @property
     def standard_candidates(self) -> dict[str, tuple[str, ...]]:
@@ -314,6 +315,7 @@ class ObjectOverride:
     bmag: float | None = None
     vmag: float | None = None
     rv_kms: float | None = None
+    catalog_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -444,7 +446,7 @@ def parse_setup_overrides(path: str | Path) -> SetupOverrides:
     for object_name, values in object_entries.items():
         _reject_override_fields(
             values,
-            {"frametype", "bmag", "vmag", "rv_kms"},
+            {"frametype", "bmag", "vmag", "rv_kms", "catalog_id"},
             f"object {object_name!r}",
         )
         frametype = _override_frametype(values, f"object {object_name!r}")
@@ -463,8 +465,19 @@ def parse_setup_overrides(path: str | Path) -> SetupOverrides:
                 f"Override object {object_name!r} may define bmag, vmag, or rv_kms only "
                 "when frametype='standard'"
             )
+        catalog_id = values.get("catalog_id")
+        if catalog_id is not None and (
+            frametype is not FrameType.STANDARD
+            or not isinstance(catalog_id, str)
+            or not catalog_id.strip()
+            or not catalog_id.isprintable()
+        ):
+            raise ControlFileError(
+                f"catalog_id must be a nonblank identifier on a standard rule for {object_name!r}"
+            )
         objects.append(
             ObjectOverride(
+                catalog_id=catalog_id,
                 object_name=object_name,
                 frametype=frametype,
                 bmag=bmag,
@@ -693,6 +706,7 @@ def build_setup_control(
         observing_order=order,
         observations=observations,
         matching=matching,
+        object_rules=overrides.objects,
         night_directory=night_directory,
         raw_directory=raw_path,
         output_path=source_path,

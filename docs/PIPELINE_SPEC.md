@@ -34,6 +34,13 @@ and never modifies raw FITS files. `--write-log` additionally creates the comple
    time. Later edits to the plan and actual saved-product membership are outside its scope.
 4. `shuckit FILE.shuck` performs automatic validation and all stages below.
 
+Optional `shuck setup NIGHT_DIRECTORY --resolve-standards` compares active standard
+identities with VizieR after the plan is built. It only adds evidence and suggested
+missing fields to the setup reports. The [catalog policy](CONTROL_FILE_SPEC.md#standard-catalog-review)
+defines the frame, epoch, uncertainty and cache conventions. An approved `catalog_id`
+documents the object in TOML. Only the explicitly adopted B, V and RV enter the
+control table. Offline setup and all numerical stages have no catalog dependency.
+
 In the generated plan, each raw exposure retains an explicit role: `flat`, `arc_on`, `arc_off`,
 `dark`, `science`, `standard`, or `ignore`. The A-Sky/Dark B-beam exclusion applies only to target
 science and standard exposures; B-beam calibration frames remain calibration frames.

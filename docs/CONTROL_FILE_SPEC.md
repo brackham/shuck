@@ -110,8 +110,8 @@ For external review, the Markdown gives the sequence, exact group keys and a com
 filename key for visits. Use it to draft rules, then verify the choice of standards,
 identities and exclusions yourself. Check the CSV for per-exposure pointing, airmass or
 configuration changes, duplicate header cards, or ambiguous detector and lamp evidence.
-Review TOML comments for the provenance of assumed stellar values. The report does not
-assess exposure quality or resolve catalog aliases.
+Review TOML comments for the provenance of assumed stellar values. The default report does not assess exposure quality or query catalogs.
+See [optional standard review](#standard-catalog-review).
 
 ### Telluric matching
 
@@ -220,6 +220,112 @@ set. The terminal summarizes open concerns. Check the observing log for suspicio
 pointings and inspect the saved QA after reduction for actual standard noise and
 residuals. A score cannot detect clouds, acquisition failures or a stellar mismatch.
 
+### Standard catalog review
+
+Run `shuck setup NIGHT --resolve-standards` to add a separate review after
+classification, combination membership and [telluric matching](#telluric-matching).
+This option requires no extra package. Only active standard A exposures enter,
+grouped by exact adopted target across visits and modes. No science position, raw file,
+observer name or night directory is submitted. An exposure classified as a standard
+may still be misclassified, so review roles before connecting. Ordinary setup,
+preflight and reduction neither read this cache nor call the service.
+
+**Service and evidence.** Shuck requests VOTables from the
+[Harvard VizieR mirror](https://vizier.cfa.harvard.edu/viz-bin/VizieR).
+It uses these specific tables for bright stellar standards.
+
+| Table | Fields and use |
+| --- | --- |
+| [ASCC-2.5 V3](https://cdsarc.cds.unistra.fr/viz-bin/ReadMe/I/280B?format=html) | Candidate list, stable ASCC number, HD, HIP and Tycho identifiers, FK5 J2000 coordinates at J1991.25, proper motion, compiled Johnson B and V, errors, spectral type, variability and duplicity flags |
+| [Gaia DR3](https://vizier.cfa.harvard.edu/viz-bin/VizieR?-source=I/355/gaiadr3) | Source ID, ICRS position at J2016.0, proper motions, errors, HIP link, variability and non-single-star flags, barycentric radial velocity and error |
+| [Gaia DR3 astrophysical parameters](https://vizier.cfa.harvard.edu/viz-bin/VizieR?-source=I/355/paramp) | ESP-ELS emission classification and flag by Gaia source ID |
+| [XHIP](https://vizier.cfa.harvard.edu/viz-bin/VizieR?-source=V/137D/XHIP) | HIP-linked spectral types, classifications from the compilation's SIMBAD snapshot, literature sources and heliocentric RV with quality and error for comparison |
+
+Resolve HD, HIP, ASCC numbers and complete TYC triples. Accept case, padding,
+spaces and underscores in these queries. Do not reinterpret one prefix as another.
+Display the first available HD, HIP or ASCC designation as the preferred name.
+Check numeric identifiers against the full field, querying ASCC separately for a
+recognized missing name. This can show both a distant named star and a different
+positional candidate. Other names can still return positional candidates.
+The list is limited to ASCC entries. It cannot exclude a fainter unlisted companion.
+
+**Astrometry.** Use sexagesimal RA in hours and Dec in degrees. The primary
+headers in the three inventories distinguish the following measurements.
+
+- With `LS_VALID=1`, `LS_RA` and `LS_DEC` are the coordinates supplied for the last
+  slew. Interpret FK5 at equinox `LS_EQ` and compare at proper-motion epoch `LS_EP`
+  (Julian years). Transform to ICRS with Astropy. A valid slew with unsupported
+  frame or missing information requires review. A slew can be stale.
+- `TCS_RA` and `TCS_DEC` give the actual FK5 J2000 pointing, potentially offset.
+  Compare at the exposure UTC epoch, using the same UTC/MJD fallback as setup.
+  Check TCS communication and non-sidereal rates where recorded. An invalid rate,
+  missing pointing, inconsistent clock or missing observing epoch prevents confirmation.
+  Without a valid slew record use pointing alone and report the weaker evidence.
+- Propagate the catalog direction separately to each epoch along the sphere using
+  linear east and north motion in mas/yr. Catalog pmRA already includes cos Dec.
+  Do not reapply `LS_PMRA` (seconds of RA time per year) or `LS_PMDEC` to a
+  catalog position. Do not treat equinox as observation date or use apparent
+  coordinates. Ignore perspective acceleration and parallax at this screening scale.
+  Missing proper motions leave an unpropagated comparison and require review.
+
+**Limits.** These are conservative decision thresholds, not probabilities or
+estimates of centroid precision. Check the largest great-circle separation of each
+kind over all active exposures. A single inconsistent visit matters.
+
+| Limit | Rationale |
+| --- | --- |
+| 2″ at the slew epoch | The commanded position is quoted to 0.01 s of time and 0.1″ of Dec. Allow modest rounding and older input astrometry, well above the measured subarcsecond residuals. |
+| 15″ at observation time | The [IRTF TCS3 design requirements, §1.3](https://irtfweb.ifa.hawaii.edu/~tcs3/tcs3/Design/Requirements/Requirements.pdf) give 10″ for initial pointing within 60° of zenith. Allow another 5″ for acquisition offsets. This is a screening rule, independent of the 1′ grouping test used in ranking. |
+| 30″ retrieval cone | Twice the pointing allowance leaves room for neighboring candidates and epoch differences. Search each distinct field. Without a slew, a named position within 15″ can center the cone. Fast movers and large offsets may need a manual search. |
+| 1″ between catalogs | Require a unique Gaia counterpart near ASCC propagated to J2016.0, without a conflicting HIP ID. Check XHIP against HIP, HD if present, and J1991.25 position. This tighter test compares catalog astrometry without telescope offsets. Crowding and high motion can prevent a join. |
+
+**Read the assessments separately.**
+
+1. Identity is `consistent` only for matching identifier and positional evidence.
+   `position only` presents one possible correction for independent confirmation.
+   Multiple plausible candidates, mismatches, conflicting labels, incomplete
+   astrometry and failed queries get no TOML suggestion. No candidate changes the
+   name, classification, membership or assignment. Use `catalog_id` to record an
+   approved cross-identification under the original key. Subsequent opt-in
+   comparisons check that ID. Actual renames still require file rules.
+2. Completeness lists missing ASCC B/V or Gaia RV. Shuck omits approximate or
+   placeholder photometry flagged by ASCC v4 and never derives B from color,
+   substitutes a TCS magnitude or fills an absent RV. XHIP may list another
+   measurement, sometimes with a large error. Check the quality flag and original
+   source. Neither velocity guarantees the center-of-mass velocity.
+   If the absolute RV difference exceeds three times the quadrature sum of
+   both reported uncertainties, the review flags the conflict and withholds
+   only `rv_kms` from the TOML suggestion. Both measurements remain visible.
+   No correction for cross-survey systematics is applied. If either uncertainty
+   or the XHIP RV is missing, the comparison is inconclusive and an available
+   Gaia RV remains eligible for review. XHIP never supplies a missing Gaia RV.
+3. Suitability cautions include a missing or non-A0 V classification, emission
+   indicators, peculiar spectra, multiplicity and possible variability. These are
+   conservative catalog screens. Inspect the observed spectrum and current
+   literature even when no flags are present. An early-type star can still have
+   hydrogen lines quite different from Vega.
+
+Only missing fields are offered. Review object-wide scope first. A mixed-role target
+requires resolving roles before accepting a snippet. Align provenance comments with
+the values you actually approve. A zero supplied by the observer remains in force
+and is flagged for review. The normal decision counts and plan comments exclude
+this optional review. See the [worked workflow](../README.md#look-up-telluric-standards).
+
+**Cache and failures.** The client memoizes each exact query for one invocation.
+It stores successful VOTables, stable identifiers, request URLs and UTC retrieval
+times under `$XDG_CACHE_HOME/shuck/standards-v1/` (default
+`~/.cache/shuck/standards-v1/`). Treat this cache as private pointing information.
+A repeated slew can reuse the entire field across names and nights. A different
+field can require a new query. Recompute all offsets and comparisons every time.
+A populated field, even with incomplete measurements, expires after 180 days.
+Empty ASCC results expire after one day. These lifetimes balance semester reuse
+with retrying misses. `--refresh-standards` implies resolution and bypasses prior
+entries. A stale, future-dated or unreadable entry is ignored. Service failures,
+unexpected columns or units, and a table reaching 100 rows prevent a positive
+decision. Failed queries do not replace successful entries or reuse expired data.
+A cache write failure still permits live review. Ordinary offline regeneration
+replaces the reports without consulting them.
+
 ### JSON schema version 2
 
 `<NIGHT>.setup.json` is a UTF-8 object with `schema_version = 2`. All views use
@@ -236,6 +342,19 @@ retain both endpoints. IDs for visits and concerns are local to a particular dra
 | `calibrations`, `darks` | Members, usage and dependent groups. Incomplete calibration sequences have no assigned ID |
 | `exposures` | Map keyed by filename with the five CSV annotations, header intent and selected metadata, block, exclusion reason, plan fields, sources and applied rule keys |
 | `concerns`, `review_notes` | Category, status, scope, affected files, candidates, rule and zero-based `note_indices` into the original messages. Additional plan checks can have no original note |
+
+An approved identity adds `catalog_id` to the corresponding standard groups.
+The opt-in `catalog` object adds table references, frames, units, limits and one
+`reviews` record per exact target. It retains observed labels, approved ID,
+adopted parameters, query status and timestamps, identity, notes, candidates and
+an optional TOML snippet. Candidate `offsets_arcsec` align with the review's
+`positions` by index. `records` uses VizieR table names and native column names.
+Parameter differences are catalog minus adopted, with null for unavailable comparisons.
+Candidate `rv_discrepancy` is `true` above the 3σ threshold, `false` at or below
+it and `null` when the comparison lacks a measurement or uncertainty. A conflict
+preserves the RV entries in `parameters`, `uncertainties` and `delta`. Only an
+absent Gaia RV puts `rv_kms` in the candidate's `missing` list.
+The existing schema and counts are unchanged without these options.
 
 Version 2 retains the alphabetical `products[].candidates` ID lists, now filtered
 by compatibility. Both products and standards have `observations` with active
@@ -273,7 +392,7 @@ object and file classification rules keep their syntax.
 
 | Table | Key | Fields |
 | --- | --- | --- |
-| `[objects."name"]` | Resolved object name | `frametype` is required and can be `science`, `standard`, or `ignore`. A standard rule also accepts numeric `bmag`, `vmag`, and `rv_kms`. |
+| `[objects."name"]` | Resolved object name | `frametype` is required and can be `science`, `standard`, or `ignore`. A standard rule also accepts numeric `bmag`, `vmag`, `rv_kms` and an optional nonblank `catalog_id` string recording the reviewed cross-identification. |
 | `[files."name.fits"]` | FITS basename in `raw/` | `object`, `frametype`, `comb_id`, `calib`, `dark`, `telluric_group`. Specify at least one field. A file rule may use any supported raw-exposure role. |
 | `[associations."group"]` | Final `comb_id` of an active science or standard group | One or more of `calib`, `dark`, and `telluric_group`. |
 
@@ -364,7 +483,7 @@ usable `TCS_OBJ` and flag the fallback. If neither is usable, retain any known r
 the target and combination ID blank until corrected. A material discrepancy between the two
 names or between the header and a structured iSHELL filename gets a review note. The filename
 cannot replace the target or beam. Case, spaces, underscores and hyphens are ignored when
-comparing labels. Exact spelling still controls override lookup and group membership. Setup
+comparing labels. Exact spelling still controls override lookup and group membership. Classification
 does not resolve catalog aliases, infer roles from words in a name or filename, or use
 brightness, spectral type, proximity or sequence to guess intent.
 

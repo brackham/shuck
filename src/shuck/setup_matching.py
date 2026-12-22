@@ -63,10 +63,8 @@ class Matching:
     rankings: dict[str, dict]
 
 
-def _pointing(rows, policy):
-    """Use the QA convention of the first consistent TCS pointing in each set."""
-    ra = [r["ra"] for r in rows]
-    dec = [r["dec"] for r in rows]
+def parse_pointings(ra, dec):
+    """Parse sexagesimal iSHELL labels as angles, before any frame interpretation."""
     if not all(ra + dec):
         return None, "missing coordinates"
     # Reject ambiguous bare numbers, out-of-range RA and sexagesimal carry.
@@ -76,9 +74,18 @@ def _pointing(rows, policy):
     ) or not all(re.fullmatch("[+-]?" + pattern, v) for v in dec):
         return None, "invalid sexagesimal coordinates"
     try:
-        pos = SkyCoord(ra, dec, unit=(u.hourangle, u.deg))
+        return SkyCoord(ra, dec, unit=(u.hourangle, u.deg)), None
     except (ValueError, TypeError):
         return None, "invalid sexagesimal coordinates"
+
+
+def _pointing(rows, policy):
+    """Use the QA convention of the first consistent TCS pointing in each set."""
+    ra = [r["ra"] for r in rows]
+    dec = [r["dec"] for r in rows]
+    pos, issue = parse_pointings(ra, dec)
+    if issue:
+        return None, issue
     if max(pos.separation(pos[0]).arcmin) > policy.pointing_arcmin:
         return None, "inconsistent pointings"
     return [float(pos[0].ra.deg), float(pos[0].dec.deg)], None
