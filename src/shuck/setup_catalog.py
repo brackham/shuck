@@ -258,11 +258,14 @@ def _candidate(row, tables, positions, label, adopted):
         k: round(v - adopted[k], 8) if v is not None and adopted[k] is not None else None
         for k, v in params.items()
     }
-    if xhip.get("RV") is not None and gaia.get("RV") is not None:
-        if None not in (xhip.get("e_RV"), gaia.get("e_RV")) and (
-            abs(xhip["RV"] - gaia["RV"]) > 3 * math.hypot(xhip["e_RV"], gaia["e_RV"])
-        ):
-            warnings.append("Gaia and XHIP velocities differ by over 3 combined errors")
+    rv_discrepancy = None
+    if None not in (xhip.get("RV"), gaia.get("RV"), xhip.get("e_RV"), gaia.get("e_RV")):
+        combined_error = math.hypot(xhip["e_RV"], gaia["e_RV"])
+        rv_discrepancy = abs(xhip["RV"] - gaia["RV"]) > 3 * combined_error
+    if rv_discrepancy:
+        warnings.append(
+            "Gaia and XHIP velocities differ by over 3 combined errors. RV suggestion withheld."
+        )
     return dict(
         identifier=aliases[0],
         aliases=aliases,
@@ -276,6 +279,7 @@ def _candidate(row, tables, positions, label, adopted):
         uncertainties=errors,
         delta=delta,
         missing=[k for k, v in params.items() if v is None],
+        rv_discrepancy=rv_discrepancy,
         suitability=warnings,
         records={ASCC: row, XHIP: xhip, GAIA: gaia, ELS: els},
     )
@@ -342,6 +346,8 @@ def _suggestion(
     if not rule or not rule.catalog_id:
         fields["catalog_id"] = candidate["identifier"]
     for name, value in candidate["parameters"].items():
+        if name == "rv_kms" and candidate["rv_discrepancy"]:
+            continue
         if value is not None and (not rule or getattr(rule, name) is None):
             fields[name] = value
     if not fields:

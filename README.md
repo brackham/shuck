@@ -118,6 +118,12 @@ Check the hydrogen lines, possible variability and competing RV measurements. A
 catalog velocity may differ from the systemic velocity. Use the full records and
 per-file separations in `night.setup.json` when in doubt.
 
+If Gaia and XHIP RVs differ by more than three combined uncertainties, the
+report shows both measurements and marks the RV suggestion as withheld.
+You can still review and copy the identity and photometry. Verify the systemic
+velocity independently before supplying `rv_kms`. Any RV already in the TOML
+remains in force.
+
 For example, suppose the fictional header `HIP222` matches HD 111 by ID and
 position and the observer verifies the catalog values. Add the reviewed block to
 `night/night.overrides.toml`. Preserve the provenance comment from the report.

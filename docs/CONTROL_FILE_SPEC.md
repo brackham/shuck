@@ -292,9 +292,13 @@ kind over all active exposures. A single inconsistent visit matters.
    placeholder photometry flagged by ASCC v4 and never derives B from color,
    substitutes a TCS magnitude or fills an absent RV. XHIP may list another
    measurement, sometimes with a large error. Check the quality flag and original
-   source. Neither velocity guarantees the center-of-mass velocity. A discrepancy
-   over three times the quadrature sum of reported errors is a review flag, with
-   no correction for cross-survey systematics.
+   source. Neither velocity guarantees the center-of-mass velocity.
+   If the absolute RV difference exceeds three times the quadrature sum of
+   both reported uncertainties, the review flags the conflict and withholds
+   only `rv_kms` from the TOML suggestion. Both measurements remain visible.
+   No correction for cross-survey systematics is applied. If either uncertainty
+   or the XHIP RV is missing, the comparison is inconclusive and an available
+   Gaia RV remains eligible for review. XHIP never supplies a missing Gaia RV.
 3. Suitability cautions include a missing or non-A0 V classification, emission
    indicators, peculiar spectra, multiplicity and possible variability. These are
    conservative catalog screens. Inspect the observed spectrum and current
@@ -346,6 +350,10 @@ adopted parameters, query status and timestamps, identity, notes, candidates and
 an optional TOML snippet. Candidate `offsets_arcsec` align with the review's
 `positions` by index. `records` uses VizieR table names and native column names.
 Parameter differences are catalog minus adopted, with null for unavailable comparisons.
+Candidate `rv_discrepancy` is `true` above the 3σ threshold, `false` at or below
+it and `null` when the comparison lacks a measurement or uncertainty. A conflict
+preserves the RV entries in `parameters`, `uncertainties` and `delta`. Only an
+absent Gaia RV puts `rv_kms` in the candidate's `missing` list.
 The existing schema and counts are unchanged without these options.
 
 Version 2 retains the alphabetical `products[].candidates` ID lists, now filtered

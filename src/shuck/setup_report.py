@@ -425,7 +425,7 @@ def _catalog_terminal(catalog, markdown):
             yield f"{prefix} · {_count(len(candidates), 'candidate')}"
             continue
         c = candidates[0]
-        missing = "missing " + _join(c["missing"]) if c["missing"] else "B/V/RV available"
+        missing = "missing " + _join(c["missing"]) if c["missing"] else "B/V/RV measured"
         status = _join(q["status"] for q in review["queries"])
         yield f"{prefix} · {c['identifier']} · {missing} · {status}"
         if c["suitability"]:
@@ -482,7 +482,7 @@ def _catalog(lines, catalog):
             delta = " / ".join(_signed(v, 3) for v in c["delta"].values())
             _table(
                 lines,
-                ["B", "V", "RV", "XHIP RV (quality)", "Δ B / V / RV"],
+                ["B", "V", "Gaia DR3 RV", "XHIP RV (quality)", "Δ B / V / RV"],
                 [
                     [
                         *values,
@@ -495,6 +495,8 @@ def _catalog(lines, catalog):
                     ]
                 ],
             )
+            if x.get("r_RV"):
+                lines.append(f"- XHIP RV reference · {x['r_RV']}")
             if c["missing"]:
                 lines.append("- Missing catalog fields · " + _join(c["missing"]))
             for note in c["issues"] + c["suitability"]:

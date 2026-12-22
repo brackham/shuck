@@ -256,6 +256,84 @@ def test_spectral_warnings_and_incomplete_photometry(night, service):
         assert word in warnings
 
 
+def test_discrepant_rv_withheld_without_losing_measurements(night, service, capsys):
+    root, write = night
+    rows, _ = service
+    _star(write)
+    rows[GAIA][0].update(RV=-8.36, e_RV=0.63)
+    rows[XHIP][0].update(RV=7.90, e_RV=1.30, q_RV="A", r_RV="564")
+    review = _run(root)
+    fields = tomllib.loads(review["suggestion"])["objects"]["HD_111"]
+    assert fields == dict(frametype="standard", catalog_id="HD 111", bmag=7.1, vmag=7.0)
+    assert GAIA not in review["suggestion"]
+    (candidate,) = review["candidates"]
+    assert candidate["rv_discrepancy"] is True and not candidate["missing"]
+    assert candidate["parameters"]["rv_kms"] == -8.36
+    assert candidate["uncertainties"]["rv_kms"] == 0.63
+    assert candidate["records"][XHIP]["r_RV"] == "564"
+    md = (root / "night.setup.md").read_text()
+    assert "-8.36 ± 0.63" in md and "7.9 ± 1.3 (A)" in md
+    assert "Gaia DR3 RV" in md and "XHIP RV reference · 564" in md
+    for report in (md, capsys.readouterr().out):
+        assert "Gaia and XHIP velocities differ" in report
+        assert "RV suggestion withheld" in report
+
+
+@pytest.mark.parametrize(
+    ("gaia_error", "xhip_rv", "xhip_error", "discrepancy"),
+    [
+        (0.3, -4.0, 0.4, False),
+        (0.3, -2.5, 0.4, False),  # Exactly three combined errors.
+        (0.3, -2.49, 0.4, True),
+        (None, 10.0, 0.4, None),
+        (0.3, 10.0, None, None),
+        (0.3, None, None, None),
+    ],
+)
+def test_gaia_rv_suggestion_threshold(night, service, gaia_error, xhip_rv, xhip_error, discrepancy):
+    root, write = night
+    rows, _ = service
+    _star(write)
+    rows[GAIA][0].update(RV=-4.0, e_RV=gaia_error)
+    rows[XHIP][0].update(RV=xhip_rv, e_RV=xhip_error)
+    review = _run(root)
+    fields = tomllib.loads(review["suggestion"])["objects"]["HD_111"]
+    assert review["candidates"][0]["rv_discrepancy"] is discrepancy
+    assert fields.get("rv_kms") == (None if discrepancy else -4.0)
+
+
+def test_missing_gaia_rv_is_distinct_from_conflict(night, service, capsys):
+    root, write = night
+    rows, _ = service
+    _star(write)
+    rows[GAIA][0].update(RV=None, e_RV=None)
+    rows[XHIP][0].update(RV=7.9, e_RV=1.3)
+    review = _run(root)
+    (candidate,) = review["candidates"]
+    assert candidate["rv_discrepancy"] is None and candidate["missing"] == ["rv_kms"]
+    assert "rv_kms" not in review["suggestion"]
+    md = (root / "night.setup.md").read_text()
+    terminal = capsys.readouterr().out
+    assert "Missing catalog fields · rv_kms" in md and "missing rv_kms" in terminal
+    assert "RV suggestion withheld" not in md + terminal
+
+
+def test_discrepant_rv_keeps_observer_choice(night, service):
+    root, write = night
+    rows, _ = service
+    _star(write)
+    rows[XHIP][0].update(RV=7.90, e_RV=1.30)
+    ov = root / "night.overrides.toml"
+    original = '[objects."HD_111"]\nframetype="standard"\nrv_kms=2.0\n'
+    ov.write_text(original)
+    review = _run(root)
+    (candidate,) = review["candidates"]
+    assert candidate["rv_discrepancy"] is True and candidate["delta"]["rv_kms"] == -6.3
+    assert review["adopted"]["rv_kms"] == 2.0 and "rv_kms" not in review["suggestion"]
+    assert ov.read_text() == original
+    assert parse_control_file(root / "night.shuck").standards[0].rv_kms == 2.0
+
+
 def test_explicit_values_and_association_win_even_on_refresh(night, service):
     root, write = night
     rows, calls = service

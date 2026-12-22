@@ -339,9 +339,13 @@ The data do not establish a false-match rate in crowded fields.
   the Vega color and line assumptions questionable.
 - HD 106965 is an example of the limits of the tables. The compiled spectral
   types are early A. [Shokry et al. (2018), p. 12 and Fig. C.36](https://www.aanda.org/articles/aa/pdf/2018/01/aa31536-17.pdf)
-  report emission and possible shell features for HIP 59970. Gaia and XHIP
-  velocities differ by 16.26 km/s. Check the literature and actual spectrum.
-  The saved 260406 telluric headers contain values absent from the setup rules.
+  report emission and possible shell features for HIP 59970. Gaia DR3 measures
+  −8.36 ± 0.63 km/s and XHIP lists +7.90 ± 1.30 km/s. Their 16.26 km/s
+  difference exceeds the 4.33 km/s review threshold. Verify that both values
+  remain visible and `rv_discrepancy` is true. The 260406 suggestion should
+  contain only `catalog_id`, `bmag` and `vmag`. The saved 260406 telluric headers
+  contain values absent from the setup rules. The explicit 260427 RV of
+  −8.36 km/s must stand despite the warning. Check the literature and actual spectrum.
 - HD 121968 is a B star. The low-quality XHIP measurement is no replacement for
   a reviewed spectroscopic velocity. [McEvoy et al. (2017), Table 4](https://pureadmin.qub.ac.uk/ws/portalfiles/portal/131816785/McEvoy_2017_ApJ_842_32.pdf)
   support the adopted +29 km/s with a UVES uncertainty of 3 km/s.
